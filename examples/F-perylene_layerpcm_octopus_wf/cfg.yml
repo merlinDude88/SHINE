@@ -1,0 +1,71 @@
+out: wf_layerpcm
+input_dir: ./structures
+
+# used by the script as the executable path (keep your naming convention)
+g16_exec: octopus
+
+octopus:
+  calculation_mode: gs
+  from_scratch: true
+  experimental_features: true
+  radius: 6*Angstrom
+  spacing: 0.24*Angstrom
+  units_output: eV_Angstrom
+  extra_states: 10
+  pseudo_set: hgh_lda
+
+layerpcm:
+  enabled: true
+  pcm:
+    calculation: true
+    method: pcm_direct
+    static_epsilon: 1.0
+  layers:
+    - thickness: 5.46*Angstrom
+      mode: eq
+      eps_para: 16.52
+      eps_perp: 10.08
+    - thickness: substrate
+      mode: eq
+      eps_para: 1.0
+      eps_perp: 1.0
+  surface:
+    base_normal: [0, 0, 1]
+    distance_mode: ref_point       # ref_point | closest_atom
+    distance: 3.3*Angstrom
+    clearance_min: 0.2*Angstrom
+    reference_point: com           # com | free
+   # reference_free: [0.0, 0.0, 0.0]
+    recenter_xyz: com              # com | free | none
+   # recenter_free: [0.0, 0.0, 0.0]
+
+orientation:
+  rotation_axis: x                 # x|y|z|custom|vector_from_atoms
+  # custom_axis: [1, 0, 0]
+  # axis_from_atoms: {i: 5, j: 12} # 1-based indices
+  angles_deg: {start: 0, stop: 90, step: 10}
+  write_check_xyz: true
+
+restart_strategy:
+  mode: batched                    # none | batched
+  batch_size: 10
+  copy_mode: copy                  # copy | symlink
+  max_parallel: 10                  # 0 => no throttle, else use %max_parallel
+
+# === SLURM settings ===
+slurm:
+  job_name: layerpcm_scan
+  partition: standard
+  time: 0-03:00:00
+  nodes: 3
+  ntasks_per_node: 48
+  cpus_per_task: 1
+  stdout: "slurm.out%j"
+  stderr: "slurm.err%j"
+  env_lines: 
+    ulimit -s unlimited
+    ulimit -f unlimited
+
+submit:
+  chunk: 15
+  sleep: 20000

@@ -1,0 +1,139 @@
+# shine
+
+**shine** (SHG Interface screening ENgine) is a Python package for
+high-throughput screening of hybrid organic/2D-material interfaces for
+second-harmonic generation (SHG). It automates the full pipeline from
+combinatorial generation of functionalized molecular adsorbates, through
+DFT/TDDFT execution on two interchangeable backends (Gaussian16 or Octopus
+with the implicit LayerPCM dielectric-screening model), to evaluation of a
+physics-informed, descriptor-based model for the effective interfacial
+second-order susceptibility $\chi^{(2)}_{\rm eff}$.
+
+## Installation
+
+```bash
+git clone <repository-url> shine
+cd shine
+pip install -e .
+```
+
+This installs two console scripts, `shine` (main CLI) and `shine-status`
+(live job-status monitor), plus the importable `shine` package.
+
+## Quick start
+
+```bash
+# Write a workflow config template (structure generation + DFT backends).
+shine --wf-cfg cfg.yml -W 2
+
+# Write a post-processing / chi2 config template.
+shine --pp-cfg pp.yml -V 2
+
+# Build structure/DFT workflow folders from a workflow config.
+shine --build-wf cfg.yml
+
+# Post-process finished DFT calculations.
+shine gaussian pp cfg.yml
+shine gaussian plot cfg.yml
+shine octopus pp cfg.yml
+shine octopus plot cfg.yml
+
+# Run the chi2 SHG model end to end.
+shine chi2 run pp.yml
+
+# Replot from an existing chi2_summary.csv.
+shine chi2 plot pp.yml
+
+# Standalone utilities.
+shine util remove-dupl --src new/ --ref ref/ --ext .xyz --recursive --dry-run
+shine util symdet structure.xyz --tol 0.20 --print-ops
+
+# Live job-status monitor.
+shine-status --watch 10
+```
+
+If you prefer not to install the package, every command above also works as
+`python -m shine.main ...` from the repository root.
+
+## Package layout
+
+```text
+shine/
+|-- main.py            CLI entry point (console script: shine)
+|-- status.py           Live job-status monitor (console script: shine-status)
+|-- core/               YAML config loading and workflow orchestration
+|-- generation/         Adsorbate enumeration, geometry alignment, symmetry detection
+|-- backends/
+|   |-- gaussian/       Gaussian16 workflow generation, post-processing, plotting
+|   `-- octopus/        Octopus + LayerPCM workflow generation, post-processing, plotting
+|-- chi2/               Descriptor harmonization, tensor algebra, substrate models,
+|                       chi2_eff pipeline orchestration, SHG plotting
+|-- database/           ndjson seed database
+`-- utils/              Small standalone helpers (duplicate-structure removal)
+
+yaml_templates/         Workflow and post-processing YAML examples
+examples/                Example DFT runs and reference structures
+tests/                  Automated pytest suite
+docs/                   Manual (LaTeX) and legacy documentation
+```
+
+## Configuration templates
+
+Workflow templates:
+
+```bash
+shine --wf-cfg cfg.yml -W 1   # compact
+shine --wf-cfg cfg.yml -W 2   # annotated
+shine --wf-cfg cfg.yml -W 3   # advanced notes
+```
+
+Post-processing templates:
+
+```bash
+shine --pp-cfg pp.yml -V 1
+shine --pp-cfg pp.yml -V 2
+shine --pp-cfg pp.yml -V 3
+```
+
+Ready-made post-processing examples are also available in `yaml_templates/`:
+
+- `01_pp_basic_bilayer.yaml`
+- `02_pp_sos_bilayer_pointgroup.yaml`
+- `03_pp_multilayer_pointgroups.yaml`
+- `04_pp_from_dft_substrate.yaml`
+
+`gaussian`/`octopus` blocks in a post-processing YAML (`pp.yml`) can point
+`workflow_root` at a folder of already-completed DFT jobs (no `--build-wf`
+step required) to read descriptors directly. Enable only one of `gaussian`
+or `octopus` at a time; `static_dir`/`casida_dir` under `octopus` are only
+needed when `chi2.use_sos: true`.
+
+## Testing
+
+```bash
+pip install -e ".[dev]"
+pytest tests/
+```
+
+## Dependencies
+
+```bash
+pip install numpy scipy pandas matplotlib pyyaml tqdm rdkit
+```
+
+External codes are needed only for the corresponding workflow stage:
+
+- Gaussian 16 for Gaussian workflows.
+- Octopus for Octopus/LayerPCM workflows.
+- `pymatgen` (optional) for point-group detection in `shine.generation.symmetry`;
+  falls back to an internal detector if unavailable.
+- Open Babel (optional) for XYZ bond perception during structure generation.
+
+## Documentation
+
+The full theoretical background (the $\chi^{(2)}_{\rm eff}$ model, descriptor
+definitions, and validation suite) is in `docs/Manual_v2_5.tex`.
+
+## License
+
+MIT (see `LICENSE`).

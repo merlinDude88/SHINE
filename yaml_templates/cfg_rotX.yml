@@ -1,0 +1,179 @@
+# =============================================================================
+# workflow_pkg — Integrated DFT Screening Configuration
+# =============================================================================
+# Generated with: python main.py --init-config cfg.yml
+# Full annotated template: python main.py --init-config cfg.yml -W 2
+#
+# Typical usage:
+#   1. python main.py --build-workflow cfg.yml   # generate DFT input folders
+#   2. Submit jobs from wf_gaussian/ and/or wf_octopus/ to your cluster
+#   3. python main.py octopus pp  cfg.yml        # post-process Octopus output
+#   4. python main.py chi2 run    cfg.yml        # evaluate chi2 SHG model
+#   python status.py --root . --watch 10         # monitor all job states
+# =============================================================================
+
+
+# =============================================================================
+# WORKFLOW BUILD CONTROLS  (used by --build-workflow)
+# =============================================================================
+
+build:
+  verbosity_output: 1               # Equivalent to CLI -W/--workflow-verbose (1|2|3)
+                                    # If CLI flag is omitted, this YAML value is used.
+  verbose: 1                        # oct_wfgen verbosity (passed as --verbose)
+  dry_run: false                    # true -> print build commands without executing
+
+
+# =============================================================================
+# STRUCTURE GENERATION  (pre_gen.py)
+# Enumerates substituted derivatives of a parent molecule, embeds 3D
+# coordinates with planarity preservation, and ranks by permanent dipole.
+# Set enabled: false to use an existing structures_dir directly.
+# =============================================================================
+
+generation:
+  enabled: false
+  parent: molecule.xyz               # MANDATORY: parent molecule XYZ file
+  outdir: structures                 # output folder for generated XYZ files
+  substituents: [F, CN, NH2]        # MANDATORY: functional groups to enumerate
+  n_substituents: [1, 2]            # MANDATORY: [kmin, kmax] substitution counts
+  top_n: 20                         # keep top-N structures by dipole (0 = keep all)
+  min_dipole_D: 0.5                 # discard structures with |mu0| below this (Debye)
+  preserve_planarity: true          # freeze backbone, relax substituents only
+  n_jobs: null                      # parallel workers for embedding (null = all cores)
+
+
+# =============================================================================
+# GAUSSIAN 16 WORKFLOW
+# =============================================================================
+
+gaussian:
+  enabled: false
+  workflow_root: wf_gaussian         # output folder for Gaussian jobs
+  input_dir: structures              # folder with XYZ input structures
+
+  executable: g16                   # MANDATORY: Gaussian 16 binary name or full path
+                                     #   e.g. /opt/gaussian/g16/g16
+
+  method: cam-b3lyp                 # MANDATORY: DFT functional
+  basis:  cc-pVTZ                   # MANDATORY: basis set
+  mem:    8GB                       # Gaussian %mem
+  nproc:  null                      # null -> use slurm.cpus_per_task
+
+  stages:
+    opt:        true                # geometry optimisation
+    sp_neutral: true                # single-point neutral
+    sp_anion:   true                # single-point anion (for EA)
+    sp_cation:  true                # single-point cation (for IP)
+    td:         true                # TD-DFT excited states
+
+  td_settings:
+    n_states: 50
+    route_extra: "TD(NStates=50) Density=Current"
+
+  chk_management:
+    write_fchk:   true              # run formchk after each stage
+    keep_chk:     false             # delete .chk after fchk (saves disk space)
+    compress_chk: false             # gzip .chk instead of delete
+
+  mult_neutral: 1
+  mult_anion:   2
+  mult_cation:  2
+
+  slurm_override: {}               # per-stage SLURM overrides (leave empty to inherit)
+
+
+# =============================================================================
+# OCTOPUS + LayerPCM WORKFLOW
+# =============================================================================
+
+octopus:
+  enabled: true
+  workflow_root: wf_octopus          # output folder for Octopus jobs
+  input_dir: /work/qo72gix/A8-NOA/wp1_scripts/prod-test/layerPCM/scratch/structures              # folder with XYZ input structures
+  executable: octopus               # MANDATORY: Octopus binary name or full path
+                                     #   e.g. /usr/local/bin/octopus
+
+  gs:
+    spacing_ang: 0.24               # MANDATORY: real-space grid spacing (Angstrom)
+    radius_ang:  6.0                # MANDATORY: simulation sphere radius (Angstrom)
+    extra_states: 100               # empty KS states for Casida (>= n_excitations)
+    #xc: lda_x+lda_c_pz
+    pseudopotentials: hgh_lda
+    output_matrix_elements: true    # write static/ks_me_multipoles.{1,2,3} (required for SOS beta)
+                                     # These are written by the GS run and re-used by Casida
+
+    layerpcm:
+      enabled: true                 # false -> gas-phase calculation
+      distance_from_molecule: 3.30  # MANDATORY: molecule-to-substrate distance (Angstrom)
+      distance_mode: closest_atom   # or ref_point
+      layers:                       # MANDATORY: substrate dielectric layer stack
+        - {thickness_ang: 5.46, eps_para: 16.52, eps_perp: 10.08}   # 2D material layer
+        - {type: substrate, eps_para: 1.0, eps_perp: 1.0}            # semi-infinite below
+
+  casida:
+    enabled: true                   # false -> GS only (skip Casida)
+    n_excitations: 100              # number of excited states
+    energy_window_eV: 30.0
+    write_transitions: true         # write casida_excitations/ (required for SOS beta)
+
+  tilt:
+    rotation_axis: y   # x | y | z | custom | vector_from_atoms
+    #custom_axis: [0, 1, 0]
+    #axis_from_atoms: {i: 1, j: 2}
+    angles_deg: {start: 0, stop: 90, step: 10}        # explicit list of tilt angles, OR use dict range:
+                                   #   angles_deg: {start: 0, stop: 90, step: 10}
+                                   #   -> generates [0, 10, 20, ..., 90]
+    interpolate: cubic              # none | linear | cubic
+
+  slurm_override: {}
+
+
+# =============================================================================
+# CHI2 SHG MODEL
+# Run AFTER DFT jobs complete: python main.py chi2 run cfg.yml
+# Set enabled: false to skip during --build-workflow.
+# =============================================================================
+
+chi2:
+  enabled: false
+
+  substrate:
+    type: monolayer
+    material: MoS2                  # MANDATORY: MoS2 | WSe2 | hBN | weak
+    # point_group: C3v             # optional symmetry override (C3v/C6v/D3h/D3d/D6h)
+    # Legacy aliases still accepted: type: preset + name: MoS2
+
+  dielectric:
+    eps_para: 16.52                 # MANDATORY: must match layerpcm.layers values
+    eps_perp: 10.08
+
+  N_s:      0.01                    # MANDATORY: molecular surface density (molecules/Ang^2)
+  omega_eV: 0.0                     # probe photon energy (0=static, 1.55=800nm)
+  use_sos:  true                    # use full SOS beta if Casida data available
+
+  save_database: true
+  db_path: screening.ndjson
+  outdir:  chi2_results
+
+
+# =============================================================================
+# SLURM  (shared defaults; override per-code with gaussian.slurm_override etc.)
+# =============================================================================
+
+slurm:
+ #account:         my_account       # MANDATORY: HPC account / project name
+  partition:       standard         # MANDATORY: queue/partition name
+  time:            0-24:00:00       # wall-clock limit (d-hh:mm:ss)
+  nodes:           2
+  ntasks_per_node: 1
+  cpus_per_task:   48               # MANDATORY: cores per job
+  stdout:          "slurm.out%j"
+  stderr:          "slurm.err%j"
+  launch_cmd:      srun             # srun | mpirun | ""
+  env_lines: |
+    ulimit -f unlimited
+    module load compiler/gcc/12.2.0
+    module load mpi/openmpi/4.1.8-gcc
+    module load intel/oneapi/2025.0.0
+    module load mkl/latest

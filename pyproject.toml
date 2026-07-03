@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shine"
+version = "0.1.0"
+description = "SHG Interface screening ENgine: automated DFT/TDDFT screening and chi(2)_eff SHG modeling for hybrid organic/2D-material interfaces"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+    { name = "M. Guerrini" },
+    { name = "C. Cocchi" },
+]
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "pyyaml",
+    "tqdm",
+    "rdkit",
+]
+
+[project.optional-dependencies]
+symmetry = ["pymatgen"]
+dev = ["pytest"]
+
+[project.scripts]
+shine = "shine.main:main"
+shine-status = "shine.status:main"
+
+[tool.setuptools.packages.find]
+include = ["shine*"]

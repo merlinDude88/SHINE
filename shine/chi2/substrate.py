@@ -1,0 +1,1115 @@
+"""chi2.substrate
+================
+Second- and third-order susceptibility tensors for the bare substrate.
+
+Supported substrates
+--------------------
+* Single monolayer (TMD or hBN-class): D3h or C3v point group
+* Homo/hetero bilayer with a twist angle Δφ between layers
+* Generic multilayer stacks (N layers) with optional per-layer twist
+
+The model tensors are parametric: you supply the independent nonzero
+components and the module builds the full 3×3×3 array obeying the
+relevant selection rules.
+
+All tensors are stored as NumPy arrays with shape (3, 3, 3).
+Index convention:  T[i, j, k]  →  χ_{ijk}  (lab frame: x=0, y=1, z=2)
+
+Units: χ⁽²⁾ in pm/V (SI);  χ⁽³⁾ in pm²/V²
+
+References
+----------
+* Autere et al., Adv. Mater. 2018, 30, 1705963
+* Shen, "The Principles of Nonlinear Optics", Wiley 2002
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Optional, Union
+import warnings
+
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# Symmetry groups used by the phenomenological χ²/χ³ builders
+# ---------------------------------------------------------------------------
+
+# χ² electric-dipole forbidden (inversion-symmetric point groups)
+_CENTROSYMMETRIC_GROUPS = {
+    "CI", "C2H", "C6H", "D2H", "D3D", "D4H", "D6H", "OH", "IH", "TH", "S2", "S4", "S6",
+}
+
+# Supported trigonal/hexagonal non-centrosymmetric groups for χ² in this model.
+_CHI2_INPLANE_ONLY_GROUPS = {"D3H"}         # z-family forbidden by sigma_h
+_CHI2_INPLANE_PLUS_Z_GROUPS = {"C3V", "C6V"}  # in-plane + (zzz, zxx/xxz) families
+
+# χ³ model is uniaxial (five-family basis: a,b,c,d,e) for trigonal/hexagonal
+# 2D materials used in this workflow. If group is outside this set we warn and
+# still use the same uniaxial approximation.
+_CHI3_UNIAXIAL_GROUPS = {"C3V", "C6V", "D3H", "D3D", "D6H"}
+
+# ---------------------------------------------------------------------------
+# Euler / rotation helpers
+# ---------------------------------------------------------------------------
+
+def _Rz(phi: float) -> np.ndarray:
+    """Rotation matrix about the z-axis by angle phi (radians)."""
+    c, s = math.cos(phi), math.sin(phi)
+    return np.array([[ c, -s, 0],
+                     [ s,  c, 0],
+                     [ 0,  0, 1]], dtype=float)
+
+
+def rotate_chi2(chi: np.ndarray, R: np.ndarray) -> np.ndarray:
+    """Rotate a rank-3 tensor χ_{ijk} by rotation matrix R.
+
+    χ'_{abc} = R_{ai} R_{bj} R_{ck} χ_{ijk}
+    """
+    return np.einsum("ai,bj,ck,ijk->abc", R, R, R, chi)
+
+
+def rotate_chi3(chi: np.ndarray, R: np.ndarray) -> np.ndarray:
+    """Rotate a rank-4 tensor χ_{ijkl} by rotation matrix R."""
+    return np.einsum("ai,bj,ck,dl,ijkl->abcd", R, R, R, R, chi)
+
+
+# ---------------------------------------------------------------------------
+# Monolayer tensors
+# ---------------------------------------------------------------------------
+
+class MonolayerChi2:
+    """χ⁽²⁾ and χ⁽³⁾ tensor model for a single 2D monolayer.
+
+    Point groups:
+      - C3v / C6v: in-plane family + out-of-plane χzzz/χzxx families
+      - D3h: in-plane family only (horizontal mirror forbids z-index terms)
+      - centrosymmetric groups (e.g. D3d, D6h): χ⁽²⁾ = 0 (electric-dipole)
+
+    For C3v the independent χ⁽²⁾ components (SHG, in-plane excitation) are:
+        yyy = –yxx = –xxy = –xyx  (intrinsic to C3v in-plane)
+        zzz, zxx, xxz  (out-of-plane, usually smaller)
+
+    For the in-plane SHG pattern the dominant element is χ_yyy (in the
+    standard orientation where the mirror plane is the xz plane).
+
+    Parameters
+    ----------
+    point_group : "C3v" | "C6v" | "D3h" | centrosymmetric labels
+        Symmetry label used to build allowed χ⁽²⁾ tensor families.
+    chi2_yyy : float
+        Value of χ_yyy in pm/V.  All other components are derived by
+        the C3v symmetry relations.
+    chi2_zzz : float | None
+        χ_zzz component (out-of-plane). If None and z-family is symmetry
+        allowed, defaults to 0.25 * chi2_yyy.
+    chi2_zxx : float | None
+        χ_zxx = χ_zyy component (Kleinman symmetry assumed). If None and
+        z-family is symmetry allowed, defaults to 0.15 * chi2_yyy.
+    chi3_xxxx : float
+        χ_xxxx = χ_yyyy (in-plane principal component).
+    chi3_xxyy : float
+        χ_xxyy family (χ_xxyy, χ_xyxy, χ_xyyx and y permutations).
+    chi3_xxzz : float | None
+        χ_xxzz family (χ_xxzz, χ_xzxz, χ_xzzx and y permutations).
+        If None, defaults to chi3_xxyy.
+    chi3_zzxx : float | None
+        χ_zzxx family (χ_zzxx, χ_zxzx, χ_zxxz and y permutations).
+        If None, defaults to chi3_xxzz.
+    chi3_zzzz : float | None
+        χ_zzzz component. If None, defaults to chi3_xxxx.
+    orientation_deg : float
+        In-plane azimuthal orientation of the monolayer (degrees).
+        0° = mirror plane along x.
+    """
+
+    def __init__(
+        self,
+        point_group: str = "C3v",
+        chi2_yyy: float = 1.0,
+        chi2_zzz: Optional[float] = None,
+        chi2_zxx: Optional[float] = None,
+        chi3_xxxx: float = 1.0,
+        chi3_xxyy: float = 0.3,
+        chi3_xxzz: Optional[float] = None,
+        chi3_zzxx: Optional[float] = None,
+        chi3_zzzz: Optional[float] = None,
+        orientation_deg: float = 0.0,
+    ):
+        self.point_group = point_group.upper()
+        self.chi2_yyy = float(chi2_yyy)
+        # Symmetry-consistent defaults for z-families when not explicitly set.
+        if chi2_zzz is None:
+            chi2_zzz = 0.25 * self.chi2_yyy if self.point_group in {"C3V", "C6V"} else 0.0
+        if chi2_zxx is None:
+            chi2_zxx = 0.15 * self.chi2_yyy if self.point_group in {"C3V", "C6V"} else 0.0
+        self.chi2_zzz = float(chi2_zzz)
+        self.chi2_zxx = float(chi2_zxx)
+        self.chi3_xxxx = float(chi3_xxxx)
+        self.chi3_xxyy = float(chi3_xxyy)
+        self.chi3_xxzz = float(chi3_xxyy if chi3_xxzz is None else chi3_xxzz)
+        self.chi3_zzxx = float(self.chi3_xxzz if chi3_zzxx is None else chi3_zzxx)
+        self.chi3_zzzz = float(chi3_xxxx if chi3_zzzz is None else chi3_zzzz)
+        self.orientation_deg = float(orientation_deg)
+
+        self._chi2 = self._build_chi2()
+        self._chi3 = self._build_chi3()
+
+        # Apply azimuthal orientation
+        if orientation_deg != 0.0:
+            R = _Rz(math.radians(orientation_deg))
+            self._chi2 = rotate_chi2(self._chi2, R)
+            self._chi3 = rotate_chi3(self._chi3, R)
+
+    def _build_chi2(self) -> np.ndarray:
+        chi = np.zeros((3, 3, 3), dtype=complex)
+        pg = self.point_group
+        if pg in _CENTROSYMMETRIC_GROUPS:
+            return chi.real  # electric-dipole χ² forbidden by inversion symmetry
+
+        # In-plane family for supported non-centrosymmetric trigonal/hex monolayers:
+        # χ_yyy = –χ_yxx = –χ_xyx = –χ_xxy
+        y, x, z = 1, 0, 2
+        v = self.chi2_yyy
+        chi[y, y, y] = v
+        chi[y, x, x] = -v
+        chi[x, y, x] = -v
+        chi[x, x, y] = -v
+
+        # z-family depends on symmetry:
+        # D3h: forbidden (horizontal mirror); C3v/C6v: allowed.
+        if pg in _CHI2_INPLANE_PLUS_Z_GROUPS:
+            chi[z, z, z] = self.chi2_zzz
+            chi[z, x, x] = self.chi2_zxx
+            chi[z, y, y] = self.chi2_zxx
+            chi[x, x, z] = self.chi2_zxx
+            chi[y, y, z] = self.chi2_zxx
+        elif pg not in _CHI2_INPLANE_ONLY_GROUPS:
+            warnings.warn(
+                f"Point group '{pg}' is outside the supported χ² symmetry set "
+                f"{sorted(_CHI2_INPLANE_ONLY_GROUPS | _CHI2_INPLANE_PLUS_Z_GROUPS | _CENTROSYMMETRIC_GROUPS)}. "
+                "Using in-plane trigonal family only."
+            )
+
+        return chi.real  # keep real for static model
+
+    def _build_chi3(self) -> np.ndarray:
+        """Build χ⁽³⁾ with all non-zero components allowed by uniaxial symmetry.
+
+        We use a symmetry-complete static model for trigonal monolayers
+        (C3v / D3h) in the principal-axis frame, enforcing j↔k degeneracy
+        (relevant for EFISH χ⁽³⁾(-2ω; ω, ω, 0)).
+
+        Independent families:
+          a = χ_xxxx = χ_yyyy
+          b = χ_xxyy = χ_xyxy = χ_xyyx (+ y permutations)
+          c = χ_xxzz = χ_xzxz = χ_xzzx (+ y permutations)
+          d = χ_zzxx = χ_zxzx = χ_zxxz (+ y permutations)
+          e = χ_zzzz
+        """
+        pg = self.point_group
+        if pg not in _CHI3_UNIAXIAL_GROUPS and pg not in _CENTROSYMMETRIC_GROUPS:
+            warnings.warn(
+                f"Point group '{pg}' is outside the explicit χ³ uniaxial symmetry set "
+                f"{sorted(_CHI3_UNIAXIAL_GROUPS | _CENTROSYMMETRIC_GROUPS)}. "
+                "Using uniaxial five-family χ³ approximation (a,b,c,d,e)."
+            )
+
+        chi = np.zeros((3, 3, 3, 3), dtype=float)
+        x, y, z = 0, 1, 2
+
+        a = self.chi3_xxxx
+        b = self.chi3_xxyy
+        c = self.chi3_xxzz
+        d = self.chi3_zzxx
+        e = self.chi3_zzzz
+
+        # In-plane principal
+        chi[x, x, x, x] = a
+        chi[y, y, y, y] = a
+
+        # In-plane mixed family b
+        for idx in (
+            (x, x, y, y), (x, y, x, y), (x, y, y, x),
+            (y, y, x, x), (y, x, y, x), (y, x, x, y),
+        ):
+            chi[idx] = b
+
+        # xxzz family c (+ y permutations)
+        for idx in (
+            (x, x, z, z), (x, z, x, z), (x, z, z, x),
+            (y, y, z, z), (y, z, y, z), (y, z, z, y),
+        ):
+            chi[idx] = c
+
+        # zzxx family d (+ y permutations)
+        for idx in (
+            (z, z, x, x), (z, x, z, x), (z, x, x, z),
+            (z, z, y, y), (z, y, z, y), (z, y, y, z),
+        ):
+            chi[idx] = d
+
+        # Out-of-plane principal
+        chi[z, z, z, z] = e
+
+        return chi
+
+    @property
+    def chi2(self) -> np.ndarray:
+        """χ⁽²⁾ tensor, shape (3,3,3), units pm/V."""
+        return self._chi2.copy()
+
+    @property
+    def chi3(self) -> np.ndarray:
+        """χ⁽³⁾ tensor, shape (3,3,3,3), units pm²/V²."""
+        return self._chi3.copy()
+
+
+# ---------------------------------------------------------------------------
+# Bilayer (homo/hetero) with twist
+# ---------------------------------------------------------------------------
+
+class BilayerChi2:
+    """Effective χ⁽²⁾ and χ⁽³⁾ for a twisted bilayer substrate.
+
+    The bilayer effective tensor is the coherent sum of the two layers,
+    with layer 2 rotated by the twist angle Δφ relative to layer 1::
+
+        χ⁽²⁾_bil = χ⁽²⁾_L1 + R(Δφ) χ⁽²⁾_L2 R(Δφ)ᵀ
+
+    For a homo-bilayer (same material) the twist angle determines how
+    much of the in-plane SHG survives:
+    * Δφ = 0°: constructive → doubled signal
+    * Δφ = 60°: destructive (C3v rotated by one mirror-plane interval)
+
+    For a hetero-bilayer, layer 1 and layer 2 have different χ⁽²⁾ tensors.
+
+    Parameters
+    ----------
+    layer1, layer2 : MonolayerChi2
+        The two constituent monolayers.
+    twist_deg : float
+        Twist angle of layer 2 relative to layer 1 (degrees).
+        A twist_range can be supplied instead for scanning (see below).
+    twist_range : tuple[float, float, float] | None
+        (start, stop, step) in degrees.  If given, ``twist_deg`` is ignored
+        and :attr:`chi2_scan` / :attr:`chi3_scan` return arrays over the scan.
+    """
+
+    def __init__(
+        self,
+        layer1: MonolayerChi2,
+        layer2: MonolayerChi2,
+        twist_deg: float = 0.0,
+        twist_range: Optional[tuple] = None,
+        twist_zero_shift_deg: float = 0.0,
+    ):
+        self.layer1 = layer1
+        self.layer2 = layer2
+        self.twist_deg = float(twist_deg)
+        self.twist_range = twist_range
+        self.twist_zero_shift_deg = float(twist_zero_shift_deg)
+
+        if twist_range is not None:
+            start, stop, step = twist_range
+            self._twist_angles = np.arange(start, stop + 1e-9, step)
+        else:
+            self._twist_angles = np.array([self.twist_deg])
+
+    def _map_twist_deg(self, twist_deg: float) -> float:
+        """Map user-facing twist to the internal physical reference."""
+        return float(twist_deg) + float(self.twist_zero_shift_deg)
+
+    def _effective_at(self, twist_deg: float):
+        tw_eff = self._map_twist_deg(twist_deg)
+        R = _Rz(math.radians(tw_eff))
+        chi2 = self.layer1.chi2 + rotate_chi2(self.layer2.chi2, R)
+        chi3 = self.layer1.chi3 + rotate_chi3(self.layer2.chi3, R)
+        return chi2, chi3
+
+    @property
+    def chi2(self) -> np.ndarray:
+        """Effective χ⁽²⁾ at the fixed twist angle, shape (3,3,3)."""
+        chi2, _ = self._effective_at(self.twist_deg)
+        return chi2
+
+    @property
+    def chi3(self) -> np.ndarray:
+        """Effective χ⁽³⁾ at the fixed twist angle, shape (3,3,3,3)."""
+        _, chi3 = self._effective_at(self.twist_deg)
+        return chi3
+
+    @property
+    def twist_angles(self) -> np.ndarray:
+        """Array of twist angles (degrees) for scanning."""
+        return self._twist_angles.copy()
+
+    def chi2_scan(self) -> np.ndarray:
+        """χ⁽²⁾ tensors over the twist scan, shape (N, 3, 3, 3)."""
+        return np.array([self._effective_at(a)[0] for a in self._twist_angles])
+
+    def chi3_scan(self) -> np.ndarray:
+        """χ⁽³⁾ tensors over the twist scan, shape (N, 3, 3, 3, 3)."""
+        return np.array([self._effective_at(a)[1] for a in self._twist_angles])
+
+
+# ---------------------------------------------------------------------------
+# Generic multilayer substrate
+# ---------------------------------------------------------------------------
+
+class MultilayerChi2:
+    """Effective χ⁽²⁾/χ⁽³⁾ for an arbitrary stack of monolayers.
+
+    Each layer contributes coherently:
+        χ_stack = Σ_l Rz(φ_l) χ_l Rz(φ_l)^T
+
+    where φ_l is the in-plane twist/rotation angle for layer ``l``.
+
+    Optional twist scanning is supported by selecting one layer index whose
+    angle is scanned over ``twist_range``.
+    """
+
+    def __init__(
+        self,
+        layers: list[MonolayerChi2],
+        base_twists_deg: Optional[list[float]] = None,
+        scan_layer_idx: Optional[int] = None,
+        twist_range: Optional[tuple[float, float, float]] = None,
+        scan_twist_zero_shift_deg: float = 0.0,
+    ):
+        if not layers:
+            raise ValueError("MultilayerChi2 requires at least one layer.")
+        self.layers = list(layers)
+        self.n_layers = len(self.layers)
+        self.point_group = "MULTILAYER"
+
+        if base_twists_deg is None:
+            base_twists_deg = [0.0] * self.n_layers
+        if len(base_twists_deg) != self.n_layers:
+            raise ValueError(
+                f"base_twists_deg length {len(base_twists_deg)} != n_layers {self.n_layers}"
+            )
+        self.base_twists_deg = [float(x) for x in base_twists_deg]
+
+        self.scan_layer_idx = scan_layer_idx
+        self.twist_range = twist_range
+        self.scan_twist_zero_shift_deg = float(scan_twist_zero_shift_deg)
+
+        if twist_range is not None:
+            if scan_layer_idx is None:
+                raise ValueError("twist_range provided but scan_layer_idx is None.")
+            start, stop, step = (float(twist_range[0]), float(twist_range[1]), float(twist_range[2]))
+            self._twist_angles = np.arange(start, stop + 1e-9, step)
+            self.twist_deg = float(start)
+        elif scan_layer_idx is not None:
+            self.twist_deg = float(self.base_twists_deg[scan_layer_idx])
+            self._twist_angles = np.array([self.twist_deg], dtype=float)
+        else:
+            self.twist_deg = 0.0
+            self._twist_angles = np.array([0.0], dtype=float)
+
+    def _map_scan_twist_deg(self, twist_deg: float) -> float:
+        """Map scanned layer twist to the internal physical reference."""
+        return float(twist_deg) + float(self.scan_twist_zero_shift_deg)
+
+    def _effective_at(self, twist_deg: float):
+        twists = list(self.base_twists_deg)
+        if self.scan_layer_idx is not None:
+            twists[self.scan_layer_idx] = self._map_scan_twist_deg(twist_deg)
+
+        # Keep complex dtype to support future resonant/complex layer tensors.
+        chi2 = np.zeros((3, 3, 3), dtype=complex)
+        chi3 = np.zeros((3, 3, 3, 3), dtype=float)
+
+        for layer, phi_deg in zip(self.layers, twists):
+            if abs(phi_deg) < 1e-14:
+                chi2 += layer.chi2
+                chi3 += layer.chi3
+            else:
+                R = _Rz(math.radians(phi_deg))
+                chi2 += rotate_chi2(layer.chi2, R)
+                chi3 += rotate_chi3(layer.chi3, R)
+
+        return chi2, chi3
+
+    @property
+    def chi2(self) -> np.ndarray:
+        chi2, _ = self._effective_at(self.twist_deg)
+        return chi2
+
+    @property
+    def chi3(self) -> np.ndarray:
+        _, chi3 = self._effective_at(self.twist_deg)
+        return chi3
+
+    @property
+    def twist_angles(self) -> np.ndarray:
+        return self._twist_angles.copy()
+
+
+# ---------------------------------------------------------------------------
+# Preset substrate library
+# ---------------------------------------------------------------------------
+
+_PRESETS: dict[str, dict] = {
+    # MoS2 monolayer: chi2_yyy from literature (Malard et al. 2013 ~0.5 nm/V,
+    # normalised to 1 for relative comparisons).  An ideal free-standing
+    # 2H-MoS2 monolayer has D3h symmetry, so only the in-plane χ² family is
+    # enabled by default; use point_group="C3v" as an explicit override for a
+    # mirror-broken/interface/effective monolayer model with z-index χ² terms.
+    "MoS2": dict(point_group="D3h", chi2_yyy=1.0, chi2_zzz=0.0, chi2_zxx=0.0,
+                 chi3_xxxx=1.0, chi3_xxyy=0.3, chi3_xxzz=0.3, chi3_zzxx=0.3, chi3_zzzz=1.0),
+    # Janus MoSSe monolayer/effective polar layer: top/bottom chalcogen
+    # inequivalence breaks σ_h, reducing D3h -> C3v and allowing z-index χ²
+    # families. Values are normalized model amplitudes for relative tests.
+    "MoSSe": dict(point_group="C3v", chi2_yyy=1.0, chi2_zzz=0.25, chi2_zxx=0.15,
+                  chi3_xxxx=1.0, chi3_xxyy=0.3, chi3_xxzz=0.3, chi3_zzxx=0.3, chi3_zzzz=1.0),
+    "WSe2": dict(point_group="C3v", chi2_yyy=1.2, chi2_zzz=0.30, chi2_zxx=0.18,
+                 chi3_xxxx=1.1, chi3_xxyy=0.3, chi3_xxzz=0.3, chi3_zzxx=0.3, chi3_zzzz=1.1),
+    "hBN":  dict(point_group="D3h", chi2_yyy=0.0,
+                 chi3_xxxx=0.5, chi3_xxyy=0.2, chi3_xxzz=0.2, chi3_zzxx=0.2, chi3_zzzz=0.5),
+    # Generic weak substrate
+    "weak": dict(point_group="C3v", chi2_yyy=0.1, chi2_zzz=0.025, chi2_zxx=0.015,
+                 chi3_xxxx=0.2, chi3_xxyy=0.05, chi3_xxzz=0.05, chi3_zzxx=0.05, chi3_zzzz=0.2),
+}
+
+
+def get_substrate(name: str,
+                  orientation_deg: float = 0.0,
+                  **overrides) -> MonolayerChi2:
+    """Return a preset :class:`MonolayerChi2` by name.
+
+    Parameters
+    ----------
+    name : str
+        One of ``'MoS2'``, ``'MoSSe'``, ``'WSe2'``, ``'hBN'``, ``'weak'``.
+    orientation_deg : float
+        In-plane azimuthal orientation override (degrees).
+    **overrides:
+        Override any preset parameter (e.g. ``chi2_yyy=2.5``).
+    """
+    if name not in _PRESETS:
+        raise ValueError(f"Unknown substrate '{name}'. "
+                         f"Choose from: {sorted(_PRESETS)}")
+    kw = dict(_PRESETS[name])
+    kw.update(overrides)
+    kw["orientation_deg"] = orientation_deg
+    return MonolayerChi2(**kw)
+
+
+# ---------------------------------------------------------------------------
+# Substrate-from-DFT loader (external SOS dataset)
+# ---------------------------------------------------------------------------
+
+def _first_present(d: dict, keys: tuple[str, ...], default=None):
+    for k in keys:
+        if k in d:
+            return d[k]
+    return default
+
+
+def _to_k_resolved(arr: np.ndarray, name: str, *, square: bool = False) -> np.ndarray:
+    """Normalise arrays to k-resolved shape.
+
+    Returns
+    -------
+    Non-square arrays:
+      (nband,)      -> (1, nband)
+      (nk, nband)   -> unchanged
+
+    Square arrays:
+      (nband, nband)      -> (1, nband, nband)
+      (nk, nband, nband)  -> unchanged
+    """
+    a = np.asarray(arr)
+    if not square:
+        if a.ndim == 1:
+            return a[None, :]
+        if a.ndim == 2:
+            return a
+        raise ValueError(f"{name} must be 1D or 2D; got shape {a.shape}")
+    if a.ndim == 2:
+        return a[None, :, :]
+    if a.ndim == 3:
+        return a
+    raise ValueError(f"{name} must be 2D or 3D; got shape {a.shape}")
+
+
+def _centrosymmetric_from_meta(meta: dict[str, Any]) -> Optional[bool]:
+    """Infer inversion symmetry from metadata when available."""
+    inv = _first_present(meta, ("inversion_symmetric", "is_centrosymmetric",
+                                "centrosymmetric"), None)
+    if inv is not None:
+        return bool(inv)
+
+    pg = str(_first_present(meta, ("point_group", "pointgroup", "symmetry"), "")).upper()
+    centrosymmetric_groups = {
+        "CI", "CS", "C2H", "D2H", "D3D", "D4H", "D5D", "D6H", "D8H",
+        "S2", "S4", "S6", "S8", "C6H", "OH", "IH", "TH",
+    }
+    if pg in centrosymmetric_groups:
+        return True
+    return None
+
+
+class SubstrateFromDFT:
+    """Compute substrate χ²/χ³ tensors from external bandstructure + matrix elements.
+
+    Expected input (recommended): a `.npz` bundle containing
+    `energies_eV`, `occupations`, and optical matrix elements `mu_x/mu_y/mu_z`.
+
+    Supported shapes:
+      - energies_eV: (nband,) or (nk, nband)
+      - occupations: same as energies_eV
+      - mu_x/y/z:    (nband, nband) or (nk, nband, nband)
+
+    Optional:
+      - `k_weights` (nk,)
+      - `inversion_symmetric` (bool)
+      - precomputed `chi2_tensor` (3,3,3) and/or `chi3_tensor` (3,3,3,3)
+
+    If inversion symmetry is detected, χ² is set to zero by symmetry.
+    """
+
+    NPZ_CANDIDATES = (
+        "substrate_sos.npz",
+        "sos_data.npz",
+        "bandstructure_optics.npz",
+        "substrate_dft_sos.npz",
+    )
+
+    def __init__(
+        self,
+        dft_path: str,
+        code: str = "external",
+        k_grid=None,
+        broadening_eV: float = 0.05,
+        omega_eV: float = 0.0,
+        occupation_threshold: float = 0.5,
+        inversion_symmetric: Optional[bool] = None,
+        orientation_deg: float = 0.0,
+    ):
+        self.dft_path = str(dft_path)
+        self.code = code
+        self.k_grid = k_grid or [12, 12, 1]
+        self.broadening_eV = float(broadening_eV)
+        self.omega_eV = float(omega_eV)
+        self.occupation_threshold = float(occupation_threshold)
+        self.inversion_symmetric = inversion_symmetric
+        self.orientation_deg = float(orientation_deg)
+
+        payload, meta = self._load_payload(Path(self.dft_path))
+        self._chi2, self._chi3 = self._compute_tensors(payload, meta)
+
+        if self.orientation_deg != 0.0:
+            R = _Rz(math.radians(self.orientation_deg))
+            self._chi2 = rotate_chi2(self._chi2, R)
+            self._chi3 = rotate_chi3(self._chi3, R)
+
+    @staticmethod
+    def _load_payload(dft_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+        if dft_path.is_file():
+            if dft_path.suffix.lower() != ".npz":
+                raise ValueError(
+                    f"Unsupported DFT bundle format: {dft_path}. "
+                    "Use a .npz file or a directory containing one."
+                )
+            npz_path = dft_path
+            root = dft_path.parent
+        elif dft_path.is_dir():
+            root = dft_path
+            npz_path = None
+            for name in SubstrateFromDFT.NPZ_CANDIDATES:
+                cand = root / name
+                if cand.exists():
+                    npz_path = cand
+                    break
+            if npz_path is None:
+                npzs = sorted(root.glob("*.npz"))
+                if len(npzs) == 1:
+                    npz_path = npzs[0]
+        else:
+            raise FileNotFoundError(f"DFT path not found: {dft_path}")
+
+        if npz_path is None:
+            raise FileNotFoundError(
+                f"No .npz SOS dataset found in {root}. "
+                f"Expected one of: {', '.join(SubstrateFromDFT.NPZ_CANDIDATES)}"
+            )
+
+        payload: dict[str, Any] = {}
+        with np.load(npz_path, allow_pickle=True) as npz:
+            for k in npz.files:
+                payload[k] = npz[k]
+
+        meta: dict[str, Any] = {}
+        meta_path = root / "metadata.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                warnings.warn(f"Could not parse {meta_path}: {exc}")
+
+        if "metadata" in payload and hasattr(payload["metadata"], "item"):
+            try:
+                meta_np = payload["metadata"].item()
+                if isinstance(meta_np, dict):
+                    meta.update(meta_np)
+            except Exception:
+                pass
+
+        return payload, meta
+
+    def _compute_tensors(
+        self,
+        payload: dict[str, Any],
+        meta: dict[str, Any],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        # Optional precomputed tensors
+        pre_chi2 = _first_present(payload, ("chi2_tensor", "chi2", "chi2_ml"), None)
+        pre_chi3 = _first_present(payload, ("chi3_tensor", "chi3", "chi3_ml"), None)
+
+        inv_flag = self.inversion_symmetric
+        if inv_flag is None:
+            inv_flag = _first_present(
+                payload,
+                ("inversion_symmetric", "is_centrosymmetric", "centrosymmetric"),
+                None,
+            )
+        if inv_flag is None:
+            inv_flag = _centrosymmetric_from_meta(meta)
+        inv_flag = bool(inv_flag) if inv_flag is not None else False
+
+        if pre_chi2 is not None:
+            chi2 = np.asarray(pre_chi2, dtype=complex)
+            if chi2.shape != (3, 3, 3):
+                raise ValueError(f"chi2 tensor must have shape (3,3,3); got {chi2.shape}")
+            chi2 = chi2.real
+        else:
+            chi2 = np.zeros((3, 3, 3), dtype=float) if inv_flag else self._chi2_from_sos(payload)
+
+        if pre_chi3 is not None:
+            chi3 = np.asarray(pre_chi3, dtype=complex)
+            if chi3.shape != (3, 3, 3, 3):
+                raise ValueError(f"chi3 tensor must have shape (3,3,3,3); got {chi3.shape}")
+            chi3 = chi3.real
+        else:
+            chi3 = self._chi3_from_sos(payload)
+
+        return chi2, chi3
+
+    def _extract_sos_inputs(self, payload: dict[str, Any]):
+        energies = _first_present(payload, ("energies_eV", "band_energies_eV", "energies", "E_eV"))
+        if energies is None:
+            raise ValueError("Missing energies array (energies_eV / band_energies_eV)")
+        energies = _to_k_resolved(np.asarray(energies, dtype=float), "energies_eV", square=False)
+
+        occ = _first_present(payload, ("occupations", "occ", "occupancy"))
+        if occ is None:
+            n_occ = _first_present(payload, ("n_occ", "n_occupied", "valence_bands"), None)
+            if n_occ is None:
+                raise ValueError("Missing occupations (occupations) or n_occ in SOS dataset")
+            occ = np.zeros_like(energies)
+            occ[..., :int(n_occ)] = 1.0
+        occ = _to_k_resolved(np.asarray(occ, dtype=float), "occupations", square=False)
+
+        mu = _first_present(payload, ("mu", "optical_matrix", "dipole_matrix"))
+        if mu is not None:
+            mu = np.asarray(mu)
+            if mu.ndim == 3 and mu.shape[-1] == 3:
+                mx, my, mz = mu[..., 0], mu[..., 1], mu[..., 2]
+            elif mu.ndim == 4 and mu.shape[-1] == 3:
+                mx, my, mz = mu[..., 0], mu[..., 1], mu[..., 2]
+            else:
+                raise ValueError(f"Unsupported combined mu shape {mu.shape}; expected (...,3)")
+        else:
+            mx = _first_present(payload, ("mu_x", "dipole_x", "optical_x", "p_x", "matrix_x"))
+            my = _first_present(payload, ("mu_y", "dipole_y", "optical_y", "p_y", "matrix_y"))
+            mz = _first_present(payload, ("mu_z", "dipole_z", "optical_z", "p_z", "matrix_z"))
+            if mx is None or my is None or mz is None:
+                raise ValueError(
+                    "Missing optical matrix elements. Provide mu_x/mu_y/mu_z "
+                    "or combined mu[...,3]."
+                )
+
+        mx = _to_k_resolved(np.asarray(mx, dtype=complex), "mu_x", square=True)
+        my = _to_k_resolved(np.asarray(my, dtype=complex), "mu_y", square=True)
+        mz = _to_k_resolved(np.asarray(mz, dtype=complex), "mu_z", square=True)
+
+        nk, nband = energies.shape
+        if occ.shape != energies.shape:
+            if occ.shape[0] == 1 and occ.shape[1] == nband:
+                occ = np.repeat(occ, nk, axis=0)
+            else:
+                raise ValueError(f"occupations shape {occ.shape} incompatible with energies {energies.shape}")
+
+        mats = [mx, my, mz]
+        norm_mats = []
+        for i, m in enumerate(mats):
+            if m.shape[1:] != (nband, nband):
+                raise ValueError(f"mu_{'xyz'[i]} shape {m.shape} incompatible with nband={nband}")
+            if m.shape[0] == 1 and nk > 1:
+                m = np.repeat(m, nk, axis=0)
+            if m.shape[0] != nk:
+                raise ValueError(f"mu_{'xyz'[i]} k-grid mismatch: {m.shape[0]} vs {nk}")
+            norm_mats.append(m)
+
+        weights = _first_present(payload, ("k_weights", "weights"), None)
+        if weights is None:
+            weights = np.ones(nk, dtype=float) / max(nk, 1)
+        else:
+            weights = np.asarray(weights, dtype=float).reshape(-1)
+            if len(weights) != nk:
+                raise ValueError(f"k_weights length {len(weights)} incompatible with nk={nk}")
+            s = float(weights.sum())
+            if s <= 0:
+                raise ValueError("k_weights must have positive sum")
+            weights = weights / s
+
+        return energies, occ, norm_mats, weights
+
+    def _chi2_from_sos(self, payload: dict[str, Any]) -> np.ndarray:
+        energies, occ, mats, weights = self._extract_sos_inputs(payload)
+        omega = self.omega_eV
+        gamma = self.broadening_eV
+        thr = self.occupation_threshold
+        eps = 1e-14
+
+        chi2 = np.zeros((3, 3, 3), dtype=complex)
+
+        for ik, w in enumerate(weights):
+            E = energies[ik]
+            mu = [m[ik] for m in mats]
+            occ_idx = np.where(occ[ik] > thr)[0]
+            virt_idx = np.where(occ[ik] <= thr)[0]
+            if len(occ_idx) == 0 or len(virt_idx) == 0:
+                continue
+
+            chi2_k = np.zeros((3, 3, 3), dtype=complex)
+            for v in occ_idx:
+                Ev = E[v]
+                for c in virt_idx:
+                    d1 = complex(E[c] - Ev - 2.0 * omega, -gamma)
+                    if abs(d1) < eps:
+                        continue
+                    # Diagonal (single-transition) contribution.
+                    d2_same = complex(E[c] - Ev - omega, -gamma)
+                    denom_same = d1 * d2_same
+                    if abs(denom_same) >= eps:
+                        chi2_k += np.einsum(
+                            "a,b,c->abc",
+                            [mu[a][v, c] for a in range(3)],
+                            [mu[b][c, v] for b in range(3)],
+                            [mu[g][v, c] for g in range(3)],
+                        ) / denom_same
+
+                    for m in virt_idx:
+                        d2 = complex(E[m] - Ev - omega, -gamma)
+                        denom = d1 * d2
+                        if abs(denom) < eps:
+                            continue
+                        # χ²_abc ~ μ_vc^a μ_cm^b μ_mv^c / ((E_cv-2ω-iγ)(E_mv-ω-iγ))
+                        chi2_k += np.einsum(
+                            "a,b,c->abc",
+                            [mu[a][v, c] for a in range(3)],
+                            [mu[b][c, m] for b in range(3)],
+                            [mu[g][m, v] for g in range(3)],
+                        ) / denom
+
+            chi2 += w * chi2_k
+
+        # Enforce permutation symmetry on last two indices.
+        chi2 = 0.5 * (chi2 + chi2.transpose(0, 2, 1))
+        return chi2.real
+
+    def _chi3_from_sos(self, payload: dict[str, Any]) -> np.ndarray:
+        energies, occ, mats, weights = self._extract_sos_inputs(payload)
+        omega = self.omega_eV
+        gamma = self.broadening_eV
+        thr = self.occupation_threshold
+        eps = 1e-14
+
+        chi3 = np.zeros((3, 3, 3, 3), dtype=complex)
+
+        for ik, w in enumerate(weights):
+            E = energies[ik]
+            mu = [m[ik] for m in mats]
+            occ_idx = np.where(occ[ik] > thr)[0]
+            virt_idx = np.where(occ[ik] <= thr)[0]
+            if len(occ_idx) == 0 or len(virt_idx) == 0:
+                continue
+
+            chi3_k = np.zeros((3, 3, 3, 3), dtype=complex)
+            for v in occ_idx:
+                Ev = E[v]
+                for c in virt_idx:
+                    dE = E[c] - Ev
+                    denom = (
+                        complex(dE - 3.0 * omega, -gamma)
+                        * complex(dE - 2.0 * omega, -gamma)
+                        * complex(dE - 1.0 * omega, -gamma)
+                    )
+                    if abs(denom) < eps:
+                        continue
+                    # Reduced all-transition SOS form:
+                    # χ³_abcd ~ μ_vc^a μ_cv^b μ_vc^c μ_cv^d / Π_n(E_cv-nω-iγ)
+                    chi3_k += np.einsum(
+                        "a,b,c,d->abcd",
+                        [mu[a][v, c] for a in range(3)],
+                        [mu[b][c, v] for b in range(3)],
+                        [mu[g][v, c] for g in range(3)],
+                        [mu[d][c, v] for d in range(3)],
+                    ) / denom
+
+            chi3 += w * chi3_k
+
+        return chi3.real
+
+    @property
+    def chi2(self) -> np.ndarray:
+        return self._chi2.copy()
+
+    @property
+    def chi3(self) -> np.ndarray:
+        return self._chi3.copy()
+
+
+def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, SubstrateFromDFT]:
+    """Build the substrate object from the *chi2* section of the YAML config.
+
+    Expected YAML structure::
+
+        chi2:
+          substrate:
+            type: monolayer            # monolayer | bilayer
+            material: MoS2             # preset name
+            orientation_deg: 0.0
+            # Override individual tensor components:
+            chi2_yyy: 1.0
+            chi3_xxxx: 1.0
+            chi3_xxyy: 0.3
+            chi3_xxzz: 0.3
+            chi3_zzxx: 0.3
+            chi3_zzzz: 1.0
+            # Bilayer extras:
+            material2: WSe2            # for hetero-bilayer
+            orientation2_deg: 0.0
+            twist_deg: 30.0            # fixed twist
+            twist_range: [0, 60, 5]    # or scan: [start, stop, step]
+    """
+    sub_cfg = cfg.get("chi2", {}).get("substrate", {})
+    stype = str(sub_cfg.get("type", "monolayer")).lower().strip()
+    # Backward-compatible aliases:
+    #  - legacy docs/configs: type=preset + name=MoS2
+    #  - newer schema:        type=monolayer + material=MoS2
+    mat = str(sub_cfg.get("material", sub_cfg.get("name", "MoS2")))
+    ori = float(sub_cfg.get("orientation_deg", 0.0))
+
+    def _want_isymmetric_zero(mode: str) -> bool:
+        v = str(sub_cfg.get("twist_zero_reference", "auto")).strip().lower()
+        if v in {"none", "off", "false", "0", "constructive"}:
+            return False
+        if v in {"isymmetric", "i-symmetric", "inversion", "centrosymmetric", "2h"}:
+            return True
+        # auto
+        return (mode == "homo")
+
+    # Collect any component overrides
+    override_keys = {"chi2_yyy", "chi2_zzz", "chi2_zxx",
+                     "chi3_xxxx", "chi3_xxyy", "chi3_xxzz", "chi3_zzxx", "chi3_zzzz",
+                     "point_group"}
+    overrides = {k: sub_cfg[k] for k in override_keys if k in sub_cfg}
+
+    monolayer_like = {"monolayer", "single", "ml", "preset"}
+    if stype in monolayer_like:
+        ml = get_substrate(mat, orientation_deg=ori, **overrides)
+        ml.overlay_shift_fracs = [(0.0, 0.0)]
+        return ml
+
+    if stype in {"from_dft", "dft"}:
+        dft_path = sub_cfg.get("dft_path")
+        fallback_name = str(sub_cfg.get("fallback_material", mat))
+        if not dft_path:
+            warnings.warn(
+                "chi2.substrate.type=from_dft but no dft_path provided. "
+                f"Falling back to preset substrate '{fallback_name}'."
+            )
+            return get_substrate(fallback_name, orientation_deg=ori, **overrides)
+
+        try:
+            return SubstrateFromDFT(
+                dft_path=str(dft_path),
+                code=str(sub_cfg.get("code", "external")),
+                k_grid=sub_cfg.get("k_grid", [12, 12, 1]),
+                broadening_eV=float(sub_cfg.get("broadening_eV", 0.05)),
+                omega_eV=float(cfg.get("chi2", {}).get("omega_eV", 0.0)),
+                occupation_threshold=float(sub_cfg.get("occupation_threshold", 0.5)),
+                inversion_symmetric=sub_cfg.get("inversion_symmetric"),
+                orientation_deg=ori,
+            )
+        except Exception as exc:
+            warnings.warn(
+                f"Could not build SubstrateFromDFT ({exc}). "
+                f"Falling back to preset substrate '{fallback_name}'."
+            )
+            return get_substrate(fallback_name, orientation_deg=ori, **overrides)
+
+    if stype in {"multilayer", "nlayer", "stack"}:
+        layer_specs = sub_cfg.get("layers", None)
+
+        # Alternate compact syntax:
+        #   material1: MoS2
+        #   material2: WSe2
+        #   orientation_deg1: 0
+        #   twist_deg2: 30
+        if not isinstance(layer_specs, list):
+            layer_specs = []
+            i = 1
+            while (f"material{i}" in sub_cfg) or (f"name{i}" in sub_cfg):
+                li_pg = sub_cfg.get(f"point_group{i}", None)
+                if li_pg is None and "point_group" in sub_cfg:
+                    li_pg = sub_cfg.get("point_group")
+                layer_specs.append({
+                    "material": sub_cfg.get(f"material{i}", sub_cfg.get(f"name{i}")),
+                    "orientation_deg": sub_cfg.get(f"orientation_deg{i}", 0.0),
+                    "twist_deg": sub_cfg.get(f"twist_deg{i}", 0.0),
+                    "point_group": li_pg,
+                })
+                i += 1
+
+        if not layer_specs:
+            warnings.warn(
+                "substrate.type=multilayer but no layers provided. "
+                f"Falling back to monolayer '{mat}'."
+            )
+            return get_substrate(mat, orientation_deg=ori, **overrides)
+
+        layers: list[MonolayerChi2] = []
+        base_twists: list[float] = []
+        layer_mats: list[str] = []
+        overlay_shift_fracs: list[tuple[float, float]] = []
+        scan_layer_idx: Optional[int] = None
+        scan_twist_range: Optional[tuple[float, float, float]] = None
+
+        for idx, spec in enumerate(layer_specs):
+            if not isinstance(spec, dict):
+                raise ValueError(f"Invalid substrate.layers[{idx}] entry: expected mapping.")
+            li_mat = str(spec.get("material", spec.get("name", mat)))
+            layer_mats.append(li_mat)
+            li_ori = float(spec.get("orientation_deg", 0.0))
+            li_overrides = {k: spec[k] for k in override_keys if k in spec}
+            layers.append(get_substrate(li_mat, orientation_deg=li_ori, **li_overrides))
+
+            li_twist = float(spec.get("twist_deg", 0.0))
+            base_twists.append(li_twist)
+            # Optional per-layer overlay translation in primitive-fraction coordinates.
+            # Example: overlay_translation_frac: [0.3333, 0.6667]
+            sfrac = spec.get("overlay_translation_frac", spec.get("translation_frac", None))
+            if isinstance(sfrac, (list, tuple)) and len(sfrac) == 2:
+                try:
+                    overlay_shift_fracs.append((float(sfrac[0]), float(sfrac[1])))
+                except Exception:
+                    overlay_shift_fracs.append((0.0, 0.0))
+            else:
+                overlay_shift_fracs.append((0.0, 0.0))
+
+            tr = spec.get("twist_range", None)
+            if isinstance(tr, (list, tuple)) and len(tr) == 3:
+                if scan_layer_idx is not None:
+                    raise ValueError("Only one multilayer entry may define twist_range.")
+                scan_layer_idx = idx
+                scan_twist_range = tuple(float(x) for x in tr)
+
+        # Optional global scan definition for multilayer:
+        # substrate.twist_range + substrate.scan_layer (1-based index)
+        gtr = sub_cfg.get("twist_range", None)
+        if scan_layer_idx is None and isinstance(gtr, (list, tuple)) and len(gtr) == 3:
+            scan_layer = int(sub_cfg.get("scan_layer", len(layers)))
+            scan_layer_idx = max(0, min(len(layers) - 1, scan_layer - 1))
+            scan_twist_range = tuple(float(x) for x in gtr)
+
+        # For homo-multilayer scan mode, map twist=0 to i-symmetric reference
+        # by shifting the scanned layer by +60 deg in the internal frame.
+        homo_stack = (len(layer_mats) >= 2 and
+                      all(m.lower() == layer_mats[0].lower() for m in layer_mats[1:]))
+        scan_twist_zero_shift = 0.0
+        if scan_layer_idx is not None and _want_isymmetric_zero("homo" if homo_stack else "hetero"):
+            scan_twist_zero_shift = float(sub_cfg.get("isymmetric_shift_deg", 60.0))
+
+        ml = MultilayerChi2(
+            layers=layers,
+            base_twists_deg=base_twists,
+            scan_layer_idx=scan_layer_idx,
+            twist_range=scan_twist_range,
+            scan_twist_zero_shift_deg=scan_twist_zero_shift,
+        )
+        # If no explicit per-layer shifts were set, use a 2H-like offset for the
+        # scanned layer in homo stacks with i-symmetric zero-reference.
+        if all(abs(u) < 1e-14 and abs(v) < 1e-14 for (u, v) in overlay_shift_fracs):
+            if (scan_layer_idx is not None and homo_stack and
+                    _want_isymmetric_zero("homo")):
+                overlay_shift_fracs[int(scan_layer_idx)] = (1.0 / 3.0, 2.0 / 3.0)
+        ml.overlay_shift_fracs = overlay_shift_fracs
+        return ml
+
+    if stype not in {"bilayer", "twisted_bilayer"}:
+        warnings.warn(
+            f"Unknown substrate type '{stype}', treating as monolayer preset '{mat}'."
+        )
+        return get_substrate(mat, orientation_deg=ori, **overrides)
+
+    # Bilayer
+    layer1 = get_substrate(mat, orientation_deg=ori, **overrides)
+    mat2  = sub_cfg.get("material2", sub_cfg.get("name2", mat))
+    ori2  = float(sub_cfg.get("orientation2_deg", 0.0))
+    overrides2 = {}
+    for k in override_keys:
+        k2 = k + "2"
+        if k2 in sub_cfg:
+            overrides2[k] = sub_cfg[k2]
+    # Convenience: for homo-bilayers, if point_group is explicitly provided
+    # and point_group2 is omitted, apply the same symmetry to layer-2.
+    if ("point_group" in overrides) and ("point_group2" not in sub_cfg):
+        if str(mat).lower() == str(mat2).lower():
+            overrides2.setdefault("point_group", overrides["point_group"])
+    layer2 = get_substrate(mat2, orientation_deg=ori2, **overrides2)
+
+    twist = sub_cfg.get("twist_deg", 0.0)
+    twist_range = sub_cfg.get("twist_range", None)
+    if isinstance(twist_range, (list, tuple)) and len(twist_range) == 3:
+        twist_range = tuple(float(x) for x in twist_range)
+    else:
+        twist_range = None
+
+    homo_bilayer = (str(mat).lower() == str(mat2).lower())
+    twist_zero_shift = 0.0
+    if _want_isymmetric_zero("homo" if homo_bilayer else "hetero"):
+        twist_zero_shift = float(sub_cfg.get("isymmetric_shift_deg", 60.0))
+
+    bl = BilayerChi2(layer1, layer2,
+                     twist_deg=float(twist),
+                     twist_range=twist_range,
+                     twist_zero_shift_deg=twist_zero_shift)
+    # Overlay-only in-plane layer translations (top-view guidance).
+    # For homo bilayers with i-symmetric reference, default to a 2H-like shift.
+    shift1 = (0.0, 0.0)
+    shift2 = (0.0, 0.0)
+    if "overlay_translation1_frac" in sub_cfg:
+        try:
+            s = sub_cfg.get("overlay_translation1_frac")
+            shift1 = (float(s[0]), float(s[1]))
+        except Exception:
+            shift1 = (0.0, 0.0)
+    if "overlay_translation2_frac" in sub_cfg:
+        try:
+            s = sub_cfg.get("overlay_translation2_frac")
+            shift2 = (float(s[0]), float(s[1]))
+        except Exception:
+            shift2 = (0.0, 0.0)
+    elif homo_bilayer and _want_isymmetric_zero("homo"):
+        # Approximate 2H in-plane registry in primitive-fraction coordinates.
+        shift2 = (1.0 / 3.0, 2.0 / 3.0)
+    bl.overlay_shift_fracs = [shift1, shift2]
+    return bl

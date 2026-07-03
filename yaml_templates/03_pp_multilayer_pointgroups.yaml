@@ -1,0 +1,78 @@
+# Template 3 (advanced): multilayer substrate with per-layer symmetry + twist scan.
+# Complexity: high.
+
+gaussian:
+  enabled: false
+  workflow_root: /path/to/gaussian_wf
+
+octopus:
+  enabled: true
+  workflow_root: /path/to/octopus_wf/rotX
+  static_dir: /path/to/octopus_wf/static
+  casida_dir: /path/to/octopus_wf/casida
+
+chi2:
+  outdir: /path/to/output/chi2_multilayer
+
+  substrate:
+    type: multilayer
+    twist_zero_reference: auto
+    isymmetric_shift_deg: 60.0
+
+    layers:
+      - material: MoS2
+        point_group: C3v
+        orientation_deg: 0.0
+        twist_deg: 0.0
+        overlay_translation_frac: [0.0, 0.0]
+      - material: MoS2
+        point_group: C3v
+        orientation_deg: 0.0
+        twist_range: [0, 60, 5]   # scanned layer
+        overlay_translation_frac: [0.3333, 0.6667]
+      - material: hBN
+        point_group: D3h
+        orientation_deg: 0.0
+        twist_deg: 0.0
+        overlay_translation_frac: [0.0, 0.0]
+
+    scan_layer: 2                   # 1-based index (optional when twist_range is in layer entry)
+
+  dielectric:
+    layers:
+      - {eps_para: 16.52, eps_perp: 10.08}
+      - {eps_para: 16.52, eps_perp: 10.08}
+      - {eps_para: 4.5,   eps_perp: 3.0}
+
+  N_s: 0.01
+  omega_eV: 2.0
+  gamma_eV: 0.05
+  gamma_CT_eV: 0.10
+
+  use_sos: true
+  f_thresh: 0.001
+  sos_max_states: 150
+
+  channels: [pp, ps, sp, ss, pz, sz, zp, zs]
+  twist_channel: [pp, ss, pz]
+  n_phi: 360
+
+  theta_scan_plot: true
+  theta_scan_phis_deg: [0, 45, 90]
+  theta_scan_range_deg: [0, 90]
+  theta_scan_points: 19
+
+  orientation_average_plot: true
+  orientation_average_method: random_euler
+  orientation_average_samples: 3000
+
+  lattice_overlay: true
+  lattice_overlay_kind: hex
+  lattice_overlay_alpha: 0.08
+  lattice_overlay_color: "#6f6f6f"
+
+  normalise_polar: false
+  jobs: 8
+  progress: true
+  verbosity_output: 2
+  save_database: false

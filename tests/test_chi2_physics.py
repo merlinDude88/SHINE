@@ -1,0 +1,49 @@
+"""Physics regression tests for the chi2 tensor engine.
+
+These are lightweight numerical checks on symmetry-protected properties of
+the built-in substrate models -- independent of any DFT input -- so they
+can run in CI without external quantum-chemistry codes.
+"""
+import numpy as np
+import pytest
+
+from shine.chi2 import substrate, tensor
+from shine.chi2.substrate import MonolayerChi2, BilayerChi2
+
+
+def test_mos2_monolayer_pp_forbidden_by_c3v():
+    """A bare C3v monolayer (e.g. MoS2) must have I_pp = 0: the pp channel
+    is forbidden by the C3v point group for an ideal monolayer, and is only
+    activated once a symmetry-breaking adsorbate is introduced.
+    """
+    sub = substrate.get_substrate("MoS2")
+    channels = tensor.compute_channels(sub.chi2, channels=("pp", "ss"))
+    assert channels["pp"] == pytest.approx(0.0, abs=1e-12)
+    # ss is the allowed, dominant in-plane channel and must be non-zero.
+    assert channels["ss"] > 0.0
+
+
+def test_centrosymmetric_homobilayer_inplane_channels_vanish():
+    """At the inversion-symmetric twist angle of a homobilayer (60 deg for
+    two C3v layers), all standard normal-incidence SHG channels (in-plane
+    pump and probe) must vanish: the in-plane block of chi2 cancels exactly
+    between the two rotated layers.
+
+    Note: BilayerChi2 composes the two layers via a pure in-plane rotation
+    of layer 2 (it does not model the full 3D mirror/inversion operation of
+    true AB stacking), so the *out-of-plane* channels (oblique-incidence /
+    near-field, e.g. zp, zs) are not required to vanish here -- only the
+    in-plane channels that correspond to standard normal-incidence SHG.
+    """
+    layer1 = MonolayerChi2(point_group="C3v", chi2_yyy=1.0)
+    layer2 = MonolayerChi2(point_group="C3v", chi2_yyy=1.0)
+    bl = BilayerChi2(layer1, layer2, twist_deg=0.0, twist_zero_shift_deg=60.0)
+    inplane = tensor.compute_channels(bl.chi2, channels=tensor.CHANNELS_INPLANE)
+    for channel, intensity in inplane.items():
+        assert intensity == pytest.approx(0.0, abs=1e-20), channel
+
+
+def test_shg_intensity_is_nonnegative():
+    chi2 = substrate.get_substrate("MoS2").chi2
+    e = np.array([0.0, 1.0, 0.0])
+    assert tensor.shg_intensity(chi2, e, e) >= 0.0

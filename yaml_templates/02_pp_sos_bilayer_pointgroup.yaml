@@ -1,0 +1,71 @@
+# Template 2 (intermediate): bilayer + SOS + point-group control.
+# Complexity: medium.
+
+gaussian:
+  enabled: false
+  workflow_root: /path/to/gaussian_wf
+
+octopus:
+  enabled: true
+  workflow_root: /path/to/octopus_wf/rotX
+  static_dir: /path/to/octopus_wf/static
+  casida_dir: /path/to/octopus_wf/casida
+
+chi2:
+  outdir: /path/to/output/chi2_sos_bilayer
+
+  # Optional system filter (glob): run only selected molecular IDs.
+  # system_select: "perylene_*_sites*-F-F*"
+  system_select: null
+  system_exclude: null
+
+  substrate:
+    type: bilayer
+    material: MoS2
+    material2: WSe2
+    point_group: C3v              # layer-1 symmetry override
+    point_group2: C3v             # layer-2 symmetry override
+    orientation_deg: 0.0
+    orientation2_deg: 0.0
+    twist_zero_reference: none    # for hetero keep direct twist convention
+    twist_range: [0, 60, 5]
+
+  dielectric:
+    eps_para: 16.52
+    eps_perp: 10.08
+
+  N_s: 0.01
+  omega_eV: 2.0
+  gamma_eV: 0.05
+  gamma_CT_eV: 0.10
+
+  use_sos: true
+  f_thresh: 0.001
+  sos_max_states: 200
+
+  channels: [pp, ps, sp, ss, pz, sz, zp, zs]
+  twist_channel: [pp, ps, sp]
+  n_phi: 360
+  twist_polar_plot: true
+
+  orientation_average_plot: true
+  orientation_average_method: random_euler
+  orientation_average_samples: 2000
+  orientation_average_rng_seed: 42
+  orientation_average_theta_max_deg: 180.0
+
+  theta_scan_plot: true
+  theta_scan_phis_deg: [0, 45, 90]
+  theta_scan_range_deg: [0, 90]
+  theta_scan_points: 19
+
+  lattice_overlay: true
+  lattice_overlay_kind: auto      # auto | hex | square | none
+  lattice_overlay_alpha: 0.10
+  lattice_overlay_color: "#6f6f6f"
+
+  normalise_polar: false
+  jobs: 4
+  progress: true
+  verbosity_output: 1
+  save_database: false

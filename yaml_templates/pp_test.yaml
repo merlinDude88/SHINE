@@ -1,0 +1,131 @@
+# chi2 post-processing test from existing molecular data (Octopus summary)
+# source selection rule: enable ONLY ONE between gaussian and octopus
+
+gaussian:
+  enabled: false  # true -> read Gaussian summary descriptors
+  workflow_root: /Users/micheleguerrini/Documents/post-DOC-Jena/A8-NOA_project/prod-test/gaussian_wf  # expects gaussian_summary.csv (or g16_summary.csv)
+  tilt_zero_is_flat: true  # input convention: 0=flat, 90=vertical (converted internally)
+
+octopus:
+  enabled: true  # true -> read Octopus summary descriptors
+  workflow_root: /Users/micheleguerrini/Documents/post-DOC-Jena/A8-NOA_project/prod-test/layerpcm_wf/rotX  # contains oct_summary.csv (or octopus_gs_summary.csv)
+  tilt_zero_is_flat: true  # default Octopus convention used here: 0=flat, 90=vertical
+  static_dir: /Users/micheleguerrini/Documents/post-DOC-Jena/A8-NOA_project/prod-test/layerpcm_wf/static  # for SOS mode: static/info + ks_me_multipoles.{1,2,3}
+  casida_dir: /Users/micheleguerrini/Documents/post-DOC-Jena/A8-NOA_project/prod-test/layerpcm_wf/casida   # for SOS mode: casida + casida_excitations/
+
+chi2:
+  outdir: /Users/micheleguerrini/Documents/post-DOC-Jena/A8-NOA_project/prod-test/package/test  # output folder for csv + plots
+  #system_select: "perylene_k8_sites-8-9-10-14-15-17-18-19_labels-F-F-F-F-F-F-F-F" 
+  system_select: "perylene_*_sites*"  
+  show_substrate_reference: false   # false to hide substrate chi2_sub overlays
+
+  substrate:
+    type: bilayer  # monolayer | bilayer | multilayer | from_dft
+    twist_zero_reference: none
+    material: MoS2
+    point_group: D3h
+    orientation_deg: 0.0 
+    #chi2_yyy: 1.0
+    #chi2_zzz: 0.25
+    #chi2_zxx: 0.15
+
+    #chi3_xxxx: 1.0
+    #chi3_xxyy: 0.3
+    #chi3_xxzz: 0.3
+    #chi3_zzxx: 0.3
+    #chi3_zzzz: 1.0
+  
+    material2: MoS2
+    point_group2: D3h
+    orientation2_deg: 60.0
+   # chi2_yyy2: 1.0
+   # chi2_zzz2: 0.0
+   # chi2_zxx2: 0.0
+   # chi3_xxxx2: 1.0
+   # chi3_xxyy2: 0.3
+   # chi3_xxzz2: 0.3
+   # chi3_zzxx2: 0.3
+   # chi3_zzzz2: 1.0
+
+    # 2H MoS2  pg: D3d (bilayer) pg: D3h (monolayer) | 1T MoS2  pg: D3d (monolayer) | 3R MoS2 pg: C3v (bilayer) pg: D3h (monolayer) 
+    # 1T MoS2  pg: D3d (monolayer) | 1T' MoS2 pg: C2h 
+    # hBN pg: D3h (monolayer) pg: D3d (bilayer) 
+    #material2: WSe2
+    #point_group2: C3v
+    #material3: hBN
+    #point_group3: D3h
+  
+#    type: multilayer
+#    layers:
+#      - material: MoS2
+#        point_group: C3v
+#        chi2_yyy: 1.0
+#      - material: WSe2
+#        point_group: C3v
+#        chi2_yyy: 1.2
+
+  
+  dielectric:
+    eps_para: 16.52  # effective in-plane dielectric screening for EFISH
+    eps_perp: 10.08  # effective out-of-plane dielectric screening for EFISH
+
+  N_s: 0.01  # molecular surface density (molecules / Ang^2)
+  omega_eV: 1.7  # probe photon energy (eV); 0.0 = static limit
+  gamma_eV: 0.05  # molecular linewidth (eV)
+  gamma_CT_eV: 0.10  # CT/interface linewidth (eV)
+  jobs: 8  # parallel workers for chi2 tensor assembly (can still be overridden by CLI -j)
+  progress: true  # show progress bars in SOS + chi2 assembly
+
+  twist_polar_plot: false  # per-system polar maps coloured by substrate twist
+  twist_channel: []  # channels for per-system twist scan curves shg_twist_<ch>.png
+  use_sos: true  # false -> two-level molecular model from summary CSV; true -> full SOS (needs complete Casida/static data)
+  f_thresh: 0.001  # oscillator-strength cutoff used only when use_sos=true
+  sos_max_states: 300 # keep top-N Casida states ranked by oscillator strength in SOS
+
+  orientation_average_plot: false  # optional global orientational average polar response
+  #orientation_average_method: random_euler # random_euler | dataset (used only if orientation_average_plot=true)
+  #orientation_average_samples: 1000   # Monte Carlo samples for random_euler
+  #orientation_average_theta_max_deg: 180.0  # sampling range [0, theta_max]
+
+  channels: [pp, ps, sp, ss, pz, sz, zp, zs]  # SHG channels to compute/plot (includes z/out-of-plane channels)
+  n_phi: 360  # azimuthal sampling points for polar patterns
+  normalise_polar: false  # false=plot absolute (unnormalized) intensities; true=normalize each curve to max=1
+  log_violin: false  # log y-scale for violin plots
+  dpi: 150  # output image resolution
+  shared_polar_scale: true   # default
+
+  # Tilt-theta scan at fixed molecular azimuth phi:
+  # theta scan convention for plotting: 0=flat, 90=vertical
+  theta_scan_plot: true
+  theta_scan_phis_deg: [0, 45, 90]  # fixed molecular azimuth values (deg)
+  theta_scan_range_deg: [0, 90]  # theta scan interval (deg): 0=flat, 90=vertical
+  theta_scan_points: 19  # number of sampled theta values
+  plot_scan_per_system: false
+  
+  polar_grid_plot: true
+  dipole_scan_plot: true
+  dipole_scan_theta_deg: [0, 45, 90]
+  dipole_scatter_plot: true
+
+  chi2_int:
+    enabled: false  # interface/charge-transfer extra term
+    #source: anderson_model  # anderson_model | manual
+    #E_CT_eV: null  # used if source=manual
+    #S_overlap: null  # used if source=manual
+
+  save_database: false  # true -> append ndjson database records
+  db_path: screening.ndjson  # database path when save_database=true
+
+  lattice_overlay: true # substrate lattice is drawn on top of polar plots
+  lattice_overlay_kind: auto #  auto: choose from substrate symmetry (hex for D3h/C3v/C6v..., square for C4v/D4h/C2v; otherwise none)
+                       #hex: force hex/honeycomb-style overlay
+                       #square: force square grid overlay
+                       #none: disable lattice overlay (same as off)
+  lattice_overlay_alpha: 0.50
+  lattice_overlay_color: "white"
+
+  plot_style: dark          # light | dark | any matplotlib style name
+  colorcode: inferno        # main colormap for theta/twist/polar/violin
+  dipole_colorcode: plasma
+  
+  verbosity_output: 2  # output verbosity: 1=compact, 2=normal, 3=detailed

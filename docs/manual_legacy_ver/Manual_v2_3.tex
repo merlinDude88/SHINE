@@ -1,0 +1,1560 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=2.8cm,right=2.8cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage[pdfencoding=auto,unicode=false]{hyperref}
+\pdfstringdefDisableCommands{\let\chi\relax\let\mathrm\relax}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{mdframed}
+
+\definecolor{codebg}{HTML}{F6F8FA}
+\definecolor{codeframe}{HTML}{D0D7DE}
+\definecolor{noabg}{HTML}{EEF4FF}
+\lstset{
+  backgroundcolor=\color{codebg}, frame=single, rulecolor=\color{codeframe},
+  basicstyle=\ttfamily\footnotesize, breaklines=true, columns=fullflexible,
+  keepspaces=true, showstringspaces=false, language=bash,
+}
+
+\newcommand{\pkg}{\texttt{workflow\_pkg}}
+\newcommand{\file}[1]{\texttt{#1}}
+\newcommand{\cmd}[1]{\texttt{#1}}
+\newcommand{\chihyb}{\chi^{(2)}{}_{\mathrm{eff}}}
+\newcommand{\chiML}{\chi^{(2)}{}_{\mathrm{ML}}}
+\newcommand{\chimol}{\chi^{(2)}{}_{\mathrm{mol}}}
+\newcommand{\chiEF}{\chi^{(2)}{}_{\mathrm{EFISH}}}
+\newcommand{\chiint}{\chi^{(2)}{}_{\mathrm{int}}}
+\newcommand{\chithree}{\chi^{(3)}{}_{\mathrm{ML}}}
+\newcommand{\betaeff}{\beta_{\mathrm{eff}}}
+\newcommand{\muze}{\mu_{ge}}
+\newcommand{\Dmu}{\Delta\mu_{eg}}
+\newcommand{\Eeg}{\tilde{E}_{eg}}
+\newcommand{\Fdip}{F_{\mathrm{dip}}}
+
+\title{\textbf{\pkg}\\[6pt]\large
+  Automated DFT Screening Workflow and Predictive $\chi^{(2)}$ SHG Model\\
+  for Mixed-Dimensional Heterostructures\\[4pt]\normalsize
+  \textit{Aligned with Project A8$|$Cocchi (NOA Collaborative Research Centre)}\\[4pt]
+  User Manual --- v2.3}
+\author{}\date{\today}
+
+\begin{document}
+\maketitle\tableofcontents\clearpage
+
+\section{Scientific context and project alignment}
+\label{sec:context}
+%% =========================================================================
+
+\pkg{} implements the computational workflow of \textbf{Work Package 1} of
+Project A8$|$Cocchi within the NOA Collaborative Research Centre
+(\textit{Computational design of mixed-dimensional heterostructures for
+mid-gap state engineering and enhanced second-order optical nonlinearities}).
+
+The central strategy of WP1 is to bypass the prohibitive cost of fully
+atomistic simulations of hybrid organic/inorganic interfaces by combining
+(i)~DFT calculations of the \emph{isolated building blocks} (functionalized
+rylene dyes; 2D monolayer substrates) with (ii)~an implicit dielectric model
+(LayerPCM) for substrate renormalisation, and (iii)~a descriptor-based
+analytical model for the effective nonlinear susceptibility tensor $\chihyb$.
+The workflow proceeds in three coupled stages:
+
+\begin{enumerate}[itemsep=3pt]
+  \item \textbf{Automated generation and symmetry-based screening} of
+        functionalized molecular adsorbates.  The parent backbone and
+        the pool of allowed substituents are user-defined; the code
+        enumerates all symmetry-inequivalent substituted derivatives,
+        estimates their permanent dipole moment, and applies symmetry
+        and level-alignment filters to pre-select candidates.
+
+  \item \textbf{DFT/TDDFT calculations} on the selected molecular structures
+        using Gaussian~16 or Octopus with LayerPCM, producing ground-state
+        and excited-state descriptors (frontier orbital energies, transition
+        dipole moments, hyperpolarisability coefficients).
+
+  \item \textbf{$\chi^{(2)}$ SHG model evaluation}: the descriptors feed
+        directly into the analytical model for $\chihyb$, yielding SHG
+        intensities and enhancement factors for all polarisation channels
+        as a function of molecular tilt, substrate identity, and laser
+        frequency.
+\end{enumerate}
+
+\noindent The results are stored in a seed database for subsequent
+machine-learning model training and RT-TDDFT validation (WP2).
+
+%% =========================================================================
+\section{$\chi^{(2)}$ SHG model}
+\label{sec:chi2}
+%% =========================================================================
+
+\subsection{Master equation and physical decomposition}
+
+The effective second-order susceptibility of the hybrid
+(monolayer substrate + adsorbed molecules) system is decomposed as:
+\begin{equation}\label{eq:chi2eff}
+  \boxed{
+  \chihyb = \chiML + \chimol + \chiEF + \chiint
+  }
+\end{equation}
+where:
+\begin{itemize}[itemsep=3pt]
+  \item $\chiML$: intrinsic SHG of the bare monolayer substrate (selection
+        rules set by the substrate point group; C$_{3v}$ for MoS$_2$).
+  \item $\chimol$: molecular hyperpolarisability $\beta$ rotated to the lab
+        frame and scaled by the surface density $N_s$.
+  \item $\chiEF$: EFISH (Electric-Field-Induced SHG): the permanent molecular
+        dipole creates a quasi-static interfacial field that converts the
+        substrate's third-order response $\chithree$ into an effective $\chi^{(2)}$.
+  \item $\chiint$: charge-transfer (CT) interface term arising from
+        orbital hybridisation between molecule and substrate (optional;
+        requires additional descriptors).
+\end{itemize}
+
+The SHG amplitude for polarisation channel $\alpha\to\beta$ is:
+\begin{equation}
+  \mathcal{A}_{2\omega}^{(\alpha\to\beta)}
+  = \mathbf{e}_\beta \cdot \chihyb : \mathbf{e}_\alpha\mathbf{e}_\alpha
+\end{equation}
+and the observed SHG intensity is $I_{2\omega}\propto|\mathcal{A}|^2$.
+
+\subsection{Bare monolayer contribution $\chi^{(2)}{}_{\mathrm{ML}}$}
+\label{sec:chiML}
+
+$\chiML$ is determined entirely by the substrate symmetry.
+For a monolayer TMDC, or for a substrate model in which the horizontal
+mirror symmetry is already broken by the environment, the response is
+commonly represented in a C$_{3v}$-like convention (mirror plane $xz$):
+\begin{align}
+  \chi^{(2)}_{yyy} &= -\chi^{(2)}_{yxx} = -\chi^{(2)}_{xxy} = -\chi^{(2)}_{xyx}
+  \quad\text{(in-plane, dominant)}\\
+  \chi^{(2)}_{zzz},\;\chi^{(2)}_{zxx},\;\chi^{(2)}_{xxz}
+  &\quad\text{(out-of-plane, smaller)}
+\end{align}
+For an ideal isolated D$_{3h}$ monolayer, the horizontal mirror plane
+removes tensor elements with an odd number of $z$ indices, but the
+in-plane electric-dipole SHG tensor is still allowed.  A centrosymmetric
+stack such as an ideal 2H bilayer (D$_{3d}$) has $\chiML=0$ in the
+electric-dipole approximation because inversion symmetry forces all
+third-rank polar tensor components to vanish.
+
+\textbf{From DFT}: $\chiML$ can be parametrised from experimental SHG
+measurements of the bare monolayer.  For MoS$_2$, the canonical value is
+$\chi^{(2)}_{yyy}\approx 200$\,pm/V at $\lambda=800$\,nm.
+Alternatively, when substrate GS data is available (Section~\ref{sec:substrate_dft}),
+$\chiML$ can be computed ab initio from the substrate's KS Bloch states.
+
+\subsection{TMDC symmetry analysis and SHG angle conventions}
+\label{sec:tmdc_symmetry}
+
+This section follows the symmetry analysis used for the TMDC/hBN reference
+plots in \file{reports\_slides/}.  The second-order polarisation is
+\begin{equation}
+  P_i^{(2)}(2\omega)
+  = \varepsilon_0 \sum_{jk}
+    \chi^{(2)}_{ijk}(-2\omega;\omega,\omega)\,
+    E_j(\omega)E_k(\omega).
+\end{equation}
+Because $\chi^{(2)}_{ijk}$ is a third-rank polar tensor, every symmetry
+operation $R$ of the point group imposes
+\begin{equation}
+  \chi^{(2)}_{ijk}
+  =
+  R_{ia}R_{jb}R_{kc}\,\chi^{(2)}_{abc}.
+\end{equation}
+This is the practical origin of the selection rules used by the code.
+
+\subsubsection{Single monolayer: D$_{3h}$}
+
+For an ideal single TMDC monolayer with D$_{3h}$ symmetry:
+\begin{itemize}[itemsep=3pt]
+  \item the $C_3$ rotation about $z$ relates all in-plane components;
+  \item the vertical mirrors fix relative signs between $x$ and $y$ components;
+  \item the horizontal mirror $\sigma_h$ sends $z\to -z$, so all components
+        with an odd number of $z$ indices vanish.
+\end{itemize}
+Thus, in the common convention where the armchair direction is chosen as
+$\phi=0$ and the mirror plane is fixed accordingly, the independent
+in-plane component can be written as
+\begin{equation}
+  \chi^{(2)}_{xxx}
+  = -\chi^{(2)}_{xyy}
+  = -\chi^{(2)}_{yxy}
+  = -\chi^{(2)}_{yyx}
+  \equiv \chi^{(2)}_{\parallel},
+  \qquad
+  \chi^{(2)}_{ijz}=\chi^{(2)}_{izj}=\chi^{(2)}_{zij}=0
+  \;\text{for odd }z .
+\end{equation}
+If the crystal axes are rotated by $90^\circ$, the same physics is often
+reported in the equivalent convention
+$\chi^{(2)}_{yyy}
+=-\chi^{(2)}_{yxx}
+=-\chi^{(2)}_{xxy}
+=-\chi^{(2)}_{xyx}$.
+The code treats this as an in-plane orientation choice, controlled by the
+substrate orientation angle.
+
+For normally incident light linearly polarised at azimuth $\phi$,
+$\mathbf{E}=E(\cos\phi,\sin\phi,0)$, the in-plane D$_{3h}$ tensor gives
+\begin{align}
+  P_x^{(2)} &= \varepsilon_0 \chi^{(2)}_{\parallel} E^2 \cos 2\phi,\\
+  P_y^{(2)} &= -\varepsilon_0 \chi^{(2)}_{\parallel} E^2 \sin 2\phi.
+\end{align}
+Projecting on the analyser parallel to the incident polarisation,
+$\mathbf{e}_{\parallel}=(\cos\phi,\sin\phi,0)$, gives
+\begin{equation}
+  \mathcal{A}_{\parallel\parallel}
+  =
+  \mathbf{e}_{\parallel}\cdot\mathbf{P}^{(2)}
+  \propto \chi^{(2)}_{\parallel} \cos 3\phi,
+  \qquad
+  I_{\parallel\parallel}(\phi)\propto
+  |\chi^{(2)}_{\parallel}|^2\cos^2 3\phi .
+\end{equation}
+This is the familiar six-lobe SHG polar pattern.  A different armchair/zigzag
+zero-angle convention shifts the pattern by $30^\circ$ or exchanges
+$\cos^2 3\phi$ with $\sin^2 3\phi$.
+
+\subsubsection{Heterobilayers, twisted bilayers and C$_3$ symmetry}
+
+When two non-centrosymmetric monolayers are stacked, the total electric-field
+SHG amplitude is coherent:
+\begin{equation}
+  \chi^{(2)}_{\mathrm{stack}}
+  =
+  \chi^{(2)}_1
+  +
+  R_z(\Delta\phi)\,\chi^{(2)}_2\,R_z^T(\Delta\phi),
+\end{equation}
+where $\Delta\phi$ is the relative twist of layer 2.  For normal incidence,
+the parallel-polarised amplitude has the schematic form
+\begin{equation}
+  \mathcal{A}_{\parallel\parallel}^{\mathrm{stack}}(\phi)
+  \propto
+  \chi_1 \cos 3(\phi-\alpha_1)
+  +
+  \chi_2 \cos 3(\phi-\alpha_2),
+\end{equation}
+with $\alpha_2-\alpha_1=\Delta\phi$ up to the crystallographic
+armchair/zigzag convention and the relative phase between the layers.
+For identical layers, special stackings can cancel the two amplitudes,
+while heterobilayers or finite twist angles generally leave a finite
+response.  If the stack retains C$_{3v}$ symmetry, mirror constraints remain;
+if twisting removes the vertical mirrors and leaves only C$_3$, additional
+tensor components become symmetry-allowed.  This is why the code exposes
+monolayer, bilayer, multilayer and explicit point-group controls in the
+\texttt{chi2.substrate} configuration.
+
+\subsection{Molecule-induced symmetry breaking and SHG activation}
+\label{sec:molecule_symmetry_breaking}
+
+The adsorbed molecule is not only an additional nonlinear object.  It changes
+the symmetry of the optical interface.  This is especially important for
+inversion-symmetric or cancellation-limited systems, where the bare substrate
+would have no electric-dipole SHG response:
+\begin{equation}
+  \text{inversion:}\quad
+  \mathbf{P}^{(2)} \to -\mathbf{P}^{(2)},\qquad
+  \mathbf{E}\mathbf{E}\to \mathbf{E}\mathbf{E}
+  \quad\Rightarrow\quad
+  \chi^{(2)}=-\chi^{(2)}=0 .
+\end{equation}
+A molecule adsorbed on only one side of a centrosymmetric bilayer, or a
+molecular layer with a preferred up/down orientation, removes this inversion
+operation.  Several SHG-activating mechanisms then appear:
+\begin{enumerate}[itemsep=3pt]
+  \item \textbf{Unbalanced layer interference.}
+        In a centrosymmetric bilayer the top and bottom layer amplitudes can
+        cancel.  A molecule on one side shifts the local dielectric
+        environment, level alignment and phase of only one layer, so the
+        cancellation is incomplete.
+
+  \item \textbf{Direct molecular SHG.}
+        The adsorbate contributes $\chimol=N_s\langle R\beta R R\rangle$.
+        If the adsorption geometry selects a tilt, azimuth, or up/down
+        direction, the orientational average is no longer inversion-symmetric
+        and molecular tensor components survive in the lab frame.
+
+  \item \textbf{EFISH from a permanent dipole.}
+        A molecular dipole creates an interfacial DC field
+        $\Fdip\propto N_s\mu_0\cos\theta/\varepsilon_\perp$.
+        This field is odd under inversion and converts the substrate
+        third-order response into an effective second-order response:
+        $\chiEF=\chithree \Fdip$.
+
+  \item \textbf{Charge-transfer and hybridisation.}
+        Donor--acceptor substituents and molecule--substrate orbital overlap
+        can create polar charge-transfer states.  These states carry their own
+        transition dipoles and resonant denominators, represented in the model
+        by $\chiint$.
+\end{enumerate}
+Therefore a nominally SHG-dark centrosymmetric substrate can become SHG-active
+once decorated by an asymmetric molecular layer.  Conversely, if molecules are
+adsorbed symmetrically on both sides with opposite dipoles, or if the ensemble
+contains equal populations of up/down orientations, the activated terms can
+cancel again.  The screening workflow therefore ranks candidates not only by
+large $\mu_0$ or strong transition dipoles, but also by the orientation and
+symmetry of the molecular adsorbate relative to the substrate.
+
+\subsection{Molecular hyperpolarisability $\chi^{(2)}{}_{\mathrm{mol}}$ from DFT/TDDFT}
+\label{sec:chimol}
+
+\subsubsection{Physical origin}
+
+The molecular contribution to $\chihyb$ is:
+\begin{equation}\label{eq:chimol}
+  \chi^{(2)}_{\mathrm{mol},ijk}(\theta,\phi,\psi)
+  = N_s\,R_{ia}(\theta,\phi,\psi)\,R_{jb}(\theta,\phi,\psi)\,R_{kc}(\theta,\phi,\psi)\,
+    \beta^{\mathrm{mol}}_{abc}
+\end{equation}
+where $R(\theta,\phi,\psi)$ is the ZYZ Euler rotation matrix mapping the
+molecular frame to the lab frame ($\theta$ = tilt, $\phi$ = azimuth,
+$\psi$ = roll), and $\beta^{\mathrm{mol}}_{abc}$ is the molecular
+hyperpolarisability tensor in the molecular frame.
+
+\subsubsection{Full SOS \texorpdfstring{$\beta$}{beta} from Octopus Casida data}
+\label{sec:sos}
+
+The exact Orr--Ward SOS expression for $\beta_{ijk}(-2\omega;\omega,\omega)$ is:
+\begin{equation}\label{eq:sos}
+  \beta_{ijk}(-2\omega;\omega,\omega)
+  = \frac{1}{\hbar^2}
+    \sum_{\substack{n,m \\ \neq g}}
+    \frac{\mu^i_{gn}\;\bar{\mu}^j_{nm}\;\mu^k_{mg}}
+         {(\omega_{ng}-2\omega-i\Gamma)(\omega_{mg}-\omega-i\Gamma)}
+\end{equation}
+where $\mu^i_{gn}=\langle g|\hat{\mu}_i|e_n\rangle$ are
+\textbf{ground-to-excited transition dipoles} (available directly from
+the Casida output file), and
+$\bar{\mu}^j_{nm}=\langle e_n|\hat{\mu}_j|e_m\rangle - \delta_{nm}\langle g|\hat{\mu}_j|g\rangle$
+are \textbf{renormalised excited-state dipole matrix elements} (computed from
+Casida eigenvectors + KS orbital matrix elements, see below).
+
+\noindent\textbf{Why subtract the GS dipole on the diagonal?}
+The SOS formula is derived from the perturbative response to the optical field.
+Gauge invariance requires that a spatially uniform electrostatic potential shift
+(which changes all energies but does not affect the optical response) gives zero
+$\beta$. This is enforced by working with the fluctuation operator
+$\delta\hat{\mu} = \hat{\mu} - \langle g|\hat{\mu}|g\rangle$ instead of the
+bare $\hat{\mu}$. On the diagonal ($n=m$), this gives the familiar
+\emph{excited-state permanent dipole change}:
+\begin{equation}
+  \bar{\mu}^j_{nn} = \langle e_n|\hat{\mu}_j|e_n\rangle - \langle g|\hat{\mu}_j|g\rangle
+  \equiv \Delta\mu^j_n
+\end{equation}
+which is the quantity one measures in Stark spectroscopy and which enters the
+two-level model (Eq.~\ref{eq:twolevel}).  Off-diagonal ($n\neq m$), the GS
+term vanishes ($\delta_{nm}=0$), recovering the bare excited-to-excited
+transition dipole $\langle e_n|\hat{\mu}|e_m\rangle$.
+
+\paragraph{Step 1: Reconstruct $\mu_{gI}^\alpha$ from KS matrix elements.}
+
+For full Casida (\texttt{lrtddft\_casida}), Octopus stores the eigenvector
+$F_{ia}^{(I)}$ of the symmetrised Casida matrix (normalised: $\|F^{(I)}\|=1$)
+in \texttt{casida\_excitations/NNNNN}.
+The exact ground-to-excited transition dipole is:
+\begin{equation}\label{eq:tdm}
+  \mu^{\alpha}_{gI}
+  = \sum_{ia} F^{(I)}_{ia}\,\sqrt{\frac{2\varepsilon_{ia}}{\Omega_I}}\,d^{\alpha}_{ia}
+\end{equation}
+where $\varepsilon_{ia}=\varepsilon_a-\varepsilon_i$ is the KS single-particle
+energy gap (from the \texttt{info} file, section \texttt{Eigenvalues [eV]}),
+$\Omega_I$ is the Casida excitation energy, and
+\begin{equation}
+  d^{\alpha}_{ia} = \sqrt{\frac{4\pi}{3}}\times
+  \begin{cases}
+    M^{(m=+1)}_{ia} & \alpha=x\\
+    M^{(m=-1)}_{ia} & \alpha=y\\
+    M^{(m= 0)}_{ia} & \alpha=z
+  \end{cases}
+\end{equation}
+with $M^{(m)}_{ia}$ from \texttt{ks\_me\_multipoles.\{3,1,2\}} respectively.
+
+\textbf{Verified:} Eq.~\eqref{eq:tdm} reproduces the Casida output
+$\langle x\rangle/\langle y\rangle/\langle z\rangle$ to RMS~$=1.4\times10^{-7}$\,\AA{}
+for all 100 Casida states of MgPc (D$_{4h}$) and F-perylene.
+
+\paragraph{Detection of theory level.}
+Column~3 of each \texttt{casida\_excitations/NNNNN} file distinguishes the theory level:
+all entries~$=1.000000$ indicates \texttt{lrtddft\_casida} (full Casida)
+$\Rightarrow$ use Eq.~\eqref{eq:tdm}.
+Variable entries equal to $\varepsilon_{ia}$ indicate TDA
+$\Rightarrow$ use the raw formula $\sum_{ia}X_{ia}d_{ia}$ (no energy weight).
+Auto-detected by \file{compare\_tdm.py}.
+
+\paragraph{Step 2: Build corrected $(X{+}Y)$ amplitudes.}
+
+The corrected amplitude tensor (used for the excited-to-excited block):
+\begin{equation}\label{eq:C}
+  C^{(I)}_{ia}
+  = F^{(I)}_{ia}\,\sqrt{\frac{2\varepsilon_{ia}}{\Omega_I}}
+  \approx \sqrt{2}\,(X^{(I)}{+}Y^{(I)})_{ia}
+\end{equation}
+is built by \texttt{oct\_wfpp.build\_corrected\_X\_plus\_Y()}.
+
+\paragraph{Step 3: Compute $\bar{\mu}^j_{nm}$ --- why the GS dipole is subtracted.}
+
+The SOS formula (Eq.~\ref{eq:sos}) requires the \emph{shifted} matrix element
+$\bar{\mu}^j_{nm} = \langle e_n|\hat{\mu}_j|e_m\rangle - \delta_{nm}\langle g|\hat{\mu}_j|g\rangle$.
+The subtraction on the diagonal ($n=m$) is \textbf{not arbitrary}: it converts the
+raw excited-state expectation value $\langle e_n|\hat{\mu}|e_n\rangle$ into the
+\emph{change} in permanent dipole upon excitation,
+$\Delta\mu^j_n = \langle e_n|\hat{\mu}|e_n\rangle - \langle g|\hat{\mu}|g\rangle$.
+This is the physically relevant quantity for SHG: what drives the nonlinear response
+is the asymmetry of the excited-state charge distribution \emph{relative to} the
+ground state, not the absolute magnitude.  For a centrosymmetric molecule
+($\langle g|\hat{\mu}|g\rangle=0$ by symmetry), the subtraction is trivially zero.
+For a push-pull chromophore, $\Delta\mu$ is large and is the dominant driver of $\beta$.
+
+Using Slater--Condon rules on single-particle determinants the practical expression is:
+\begin{equation}\label{eq:mubar}
+  \bar{\mu}^j_{nm}
+  = \underbrace{\sum_{i,a,b}C^{(n)}_{ia}\,C^{(m)}_{ib}\,\mu^{(v)}_{ab}}_{\text{virtual--virtual (VV)}}
+  - \underbrace{\sum_{i,j',a}C^{(n)}_{ia}\,C^{(m)}_{j'a}\,\mu^{(o)}_{ij'}}_{\text{occupied--occupied (OO)}}
+\end{equation}
+The VV term describes transitions between virtual orbitals weighted by the excitation
+amplitudes; the OO term accounts for the ``hole'' left in the occupied manifold.
+Their difference minus the GS contribution reproduces $\Delta\mu$ on the diagonal and
+gives the true excited-to-excited transition dipole off-diagonal.
+$\mu^{(v)}_{ab}=\langle\phi_a|\hat{\mu}_j|\phi_b\rangle$ and
+$\mu^{(o)}_{ij}=\langle\phi_i|\hat{\mu}_j|\phi_{j'}\rangle$ are the
+VV and OO blocks of \texttt{ks\_me\_multipoles}.
+
+\paragraph{Step 4: Sum the SOS tensor.}
+
+Eq.~\eqref{eq:sos} is evaluated by assembling the $(N\times N)$ matrix
+$W^{(j)}_{nm} = \bar{\mu}^j_{nm}/D_{nm}$ where
+$D_{nm} = (\Omega_n-2\omega-i\Gamma)(\Omega_m-\omega-i\Gamma)$,
+then contracting with the transition dipole vectors:
+$\beta_{ijk} = \mu^i_{gn} W^{(j)}_{nm} \mu^k_{mg}$.
+
+\textbf{Implementation:} \texttt{chi2.tensor.beta\_sos\_casida()}.
+
+\subsubsection{Two-level approximation (Gaussian workflow)}
+
+When only the dominant transition is available (Gaussian output without
+orbital matrix elements):
+\begin{equation}\label{eq:twolevel}
+  \betaeff(\omega) \approx
+  \frac{\muze^2\,\Dmu}{(\Eeg-2\hbar\omega-i\Gamma)(\Eeg-\hbar\omega-i\Gamma)}
+\end{equation}
+The direction of $\beta$ is set by the unit vector of $\mu_{ge}$:
+$\beta_{ijk} = \betaeff\,\hat{n}_i\hat{n}_j\hat{n}_k$.
+Valid for push-pull chromophores where one CT transition dominates
+and $\Dmu\neq 0$.  \textbf{Fails} for centrosymmetric molecules
+($\Dmu\approx0$) --- use full SOS.
+
+\subsubsection{Single-Casida + rotation for tilt-angle scans}
+\label{sec:single_casida_rotation}
+
+Eq.~\eqref{eq:chimol} shows that $\beta^{\mathrm{mol}}$ is an intrinsic
+molecular property, independent of $\theta$.  Therefore, only
+\textbf{one Casida calculation} (at $\theta_0=0^\circ$) is needed:
+
+\begin{enumerate}[itemsep=2pt]
+  \item Compute $\beta^{\mathrm{mol}}$ in the molecular frame via the SOS
+        procedure above.
+  \item For each tilt angle $\theta$, rotate exactly:
+        $\chi^{(2)}_{\mathrm{mol},ijk}(\theta)
+         = N_s\,R_{ia}R_{jb}R_{kc}\,\beta^{\mathrm{mol}}_{abc}$.
+\end{enumerate}
+
+This is \emph{exact} for the molecular contribution.
+The only approximation is the tilt-dependence of the LayerPCM screening
+of $\beta$, which varies $<10\%$ between $\theta=0^\circ$ and $90^\circ$ for
+physisorbed molecules (vs.\ a $\sim55\%$ shift from in-vacuo to on-substrate).
+Use \texttt{interpolate: cubic} (Section~\ref{sec:tilt_lpcm}) when higher
+accuracy is needed.
+
+\subsection{EFISH contribution $\chi^{(2)}{}_{\mathrm{EFISH}}$}
+\label{sec:efish}
+
+\subsubsection{Physical origin}
+
+A sheet of oriented molecular permanent dipoles creates a quasi-static
+interfacial electric field $\mathbf{F}^{\mathrm{DC}}$ that converts the
+substrate's third-order response into an effective second-order contribution:
+\begin{equation}\label{eq:efish}
+  \chi^{(2)}_{\mathrm{EFISH},ijk}
+  = \sum_l \chithree_{ijkl}\,F^{\mathrm{DC}}_l
+\end{equation}
+
+\subsubsection{How the DC field is obtained from DFT descriptors}
+
+The DC field is generated by the molecular permanent dipole sheet:
+\begin{equation}\label{eq:Fdc}
+  F^{\mathrm{DC}}_l
+  = \frac{N_s\,\mu^{\mathrm{lab}}_{0,l}}{\varepsilon_l}
+  = \frac{N_s\,[R(\theta,\phi,\psi)\,\boldsymbol{\mu}_0^{\mathrm{mol}}]_l}{\varepsilon_l}
+\end{equation}
+where:
+\begin{itemize}[itemsep=2pt]
+  \item $\boldsymbol{\mu}_0^{\mathrm{mol}}$ = molecular permanent dipole in the
+        molecular frame, from the Octopus \texttt{info} file (\texttt{Dipole:} section)
+        or Gaussian output (in Debye).
+  \item $\varepsilon_l$ = substrate dielectric constant screening the field:
+        $\varepsilon_z=\varepsilon_\perp$ (out-of-plane) and
+        $\varepsilon_{x,y}=\varepsilon_\parallel$ (in-plane) from the LayerPCM
+        \texttt{\%LayerPCMLayers} block.
+  \item $N_s$ = surface molecular density (molecules per \AA$^2$).
+\end{itemize}
+
+\textbf{Tilt dependence (common case: $\boldsymbol{\mu}_0\parallel z_{\mathrm{mol}}$, $\phi=\psi=0$):}
+$F^{\mathrm{DC}}_z = N_s\mu_0\cos\theta/\varepsilon_\perp$ (out-of-plane; maximum at $\theta=0^\circ$, zero at $\theta=90^\circ$).
+$F^{\mathrm{DC}}_x = N_s\mu_0\sin\theta/\varepsilon_\parallel$ (in-plane; zero at $\theta=0^\circ$, maximum at $\theta=90^\circ$).
+
+\textbf{Key physical consequence:} for this convention, the out-of-plane EFISH
+channel is strongest for flatter molecules ($\theta\approx0^\circ$) and
+decreases as molecules tilt upright.
+
+\subsubsection{Substrate $\chi^{(3)}{}_{\mathrm{ML}}$: units and calibration}
+
+$\chithree$ is stored in \file{substrate.py} as \texttt{chi3\_xxxx} and
+\texttt{chi3\_xxyy} in units of
+$[\mathrm{pm/V}] / [\mathrm{\AA}^{-2}\cdot\mathrm{D}] = \mathrm{pm}\cdot\mathrm{\AA}^2/(\mathrm{V}\cdot\mathrm{D})$.
+
+The preset value \texttt{chi3\_xxxx~=~0.01} (relative to \texttt{chi2\_yyy~=~1.0})
+is derived from the literature ratio
+$\chi^{(3)}_{\mathrm{MoS}_2}/\chi^{(2)}_{\mathrm{MoS}_2}
+\approx 7\times10^{-38}\,\mathrm{pm}^2/\mathrm{V}^2 / 200\,\mathrm{pm/V}$
+(Autere et~al.\ 2018).
+
+To convert a computed $\chiEF$ to absolute pm/V: multiply by $\chi^{(2)}_{yyy}$
+(e.g.\ 200\,pm/V for MoS$_2$).
+
+\subsection{Interface/CT contribution $\chi^{(2)}{}_{\mathrm{int}}$ (optional)}
+\label{sec:chiint}
+
+\subsubsection{Physical origin}
+
+When the molecular LUMO falls within or near the substrate conduction band,
+orbital hybridisation creates interlayer charge-transfer (CT) states at
+energy $E_{\mathrm{CT}}$ that do not exist in either the isolated molecule
+or the bare substrate.  These CT states contribute to $\chi^{(2)}$ through
+the SOS formula:
+\begin{equation}\label{eq:chi2int}
+  \chi^{(2)}_{\mathrm{int},zzz}(\omega)
+  \approx \frac{S_{\mathrm{ov}}\,\mu_{\mathrm{CT}}^2}
+               {E_{\mathrm{CT}}-2\hbar\omega-i\Gamma_{\mathrm{CT}}}
+  + \chi^{(2)}_{\mathrm{int},xxz} + \ldots
+\end{equation}
+where $S_{\mathrm{ov}}$ is the molecule--substrate orbital overlap and
+$\mu_{\mathrm{CT}}$ is the CT transition dipole.
+
+\textbf{This term is absent} for physisorbed molecules with negligible LUMO
+alignment (large $E_{\mathrm{LUMO}} - E_{\mathrm{CB}}$ offset) and becomes
+important only when hybridisation is significant.
+
+\subsubsection{Enabling and sourcing the CT descriptors}
+
+Set \texttt{chi2.chi2\_int.enabled:~true} in the YAML.  In the current
+implementation, $\chi^{(2)}_{\mathrm{int}}$ is evaluated from descriptor
+columns \texttt{E\_CT} and \texttt{S\_overlap} (plus \texttt{mu\_ge}):
+\begin{itemize}[itemsep=2pt]
+  \item if \texttt{enabled: false}, the package forces $\chiint=0$,
+  \item if \texttt{source: manual} and \texttt{E\_CT\_eV}/\texttt{S\_overlap}
+        are provided in YAML, these values are broadcast to all rows,
+  \item otherwise, existing descriptor columns are used as-is.
+\end{itemize}
+
+The \texttt{source} label can still be used for provenance:
+
+\begin{description}[style=nextline]
+  \item[\texttt{anderson\_model}:]
+    Use externally estimated descriptors
+    (e.g.\ $E_{\mathrm{CT}} \approx \mathrm{IP}_{\mathrm{sub}} - \mathrm{EA}_{\mathrm{mol}}$).
+
+  \item[\texttt{pdos}:]
+    Use descriptors extracted externally from hybrid-system PDOS/projection analysis.
+
+  \item[\texttt{manual}:]
+    Supply $E_{\mathrm{CT}}$ and $S_{\mathrm{ov}}$ directly in YAML
+    (\texttt{E\_CT\_eV}, \texttt{S\_overlap}) for broadcast to all rows.
+\end{description}
+
+\noindent \textbf{Philosophy of this model:}
+$\chiint$ is treated as an add-on that can be switched on or off without
+changing any other part of the calculation.  When \texttt{enabled:~false},
+$\chiint=0$ and the model is entirely self-contained from isolated-molecule
+DFT calculations + LayerPCM (no full hybrid simulation needed).
+
+\subsection{Substrate $\chi^{(2)}$ and $\chi^{(3)}$ from DFT band structure}
+\label{sec:substrate_dft}
+
+As an alternative to the parametric presets, when external substrate
+band-structure data and optical matrix elements are available, the class
+\texttt{SubstrateFromDFT} can compute $\chiML$ and $\chithree$ from a
+sum-over-states (SOS) reconstruction:
+
+\begin{enumerate}[itemsep=2pt]
+  \item Read $k$-resolved KS energies $\varepsilon_{n\mathbf{k}}$ and optical
+        matrix elements $\langle u_{n\mathbf{k}}|\hat{p}_\alpha|u_{m\mathbf{k}}\rangle$.
+  \item Compute $\chiML$ from the SOS formula for Bloch states (standard
+        independent-particle expression from the velocity gauge, summed over
+        the Brillouin zone with a broadening $\eta$).
+  \item Compute $\chithree$ from the third-order response of the KS system
+        (sum-over-Bloch-states expression at the given $\omega$).
+\end{enumerate}
+
+\begin{lstlisting}
+chi2:
+  substrate:
+    type: from_dft
+    dft_path: /path/to/MoS2_gs/
+    code: quantum_espresso        # or 'yambo', 'octopus'
+    k_grid: [12, 12, 1]          # BZ sampling for chi integration
+    broadening_eV: 0.05
+\end{lstlisting}
+
+This replaces the parametric $\chiML$/$\chithree$ block with substrate tensors
+derived from external DFT data.
+Implementation is in \texttt{chi2.substrate.SubstrateFromDFT} and currently
+supports external SOS bundles (recommended: \texttt{.npz} with
+\texttt{energies\_eV}, \texttt{occupations}, \texttt{mu\_x/y/z}, optional
+\texttt{k\_weights} and \texttt{inversion\_symmetric} metadata).
+If required DFT data is missing or invalid, the code automatically falls back
+to the preset substrate model.
+
+\subsection{Absolute units, physical calibration and enhancement factor}
+\label{sec:units}
+
+\subsubsection{Unit conventions}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{llX}
+\toprule
+\textbf{Quantity} & \textbf{Unit in code} & \textbf{Notes} \\
+\midrule
+$\beta^{\mathrm{mol}}$ & (e\AA)$^3$/eV$^2$ & from SOS; multiply by $1.509$ for $10^{-30}$\,esu \\
+$\mu_{ge}$, $\mu_0$ & \AA\ ($\times e$) or Debye & Casida \texttt{<x/y/z> [A]}; 1\,e\AA\ = 4.803\,D \\
+$\chiML$, $\chiEF$ & relative units & calibrate to $\chi^{(2)}_{yyy}(\text{MoS}_2)\approx200$\,pm/V \\
+$\chithree$ & pm\AA$^2$/(V\,D) & ratio to $\chi^{(2)}$; preset $\approx0.01$ for MoS$_2$ \\
+$N_s$ & \AA$^{-2}$ & typical: $0.005$--$0.05$ (isolated molecules) \\
+$E_{eg}$, $\varepsilon_{ia}$ & eV & from Octopus \texttt{info} file \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsubsection{Enhancement factor}
+
+The dimensionless SHG enhancement relative to the bare monolayer is:
+\begin{equation}
+  \eta_{\alpha\beta}(\Omega) =
+  \frac{I_{2\omega,\mathrm{hyb}}^{(\alpha\to\beta)}(\Omega)}
+       {I_{2\omega,\mathrm{ML}}^{(\alpha\to\beta)}(\Omega)}
+  = \left|\frac{\mathcal{A}_{\mathrm{hyb}}}{\mathcal{A}_{\mathrm{ML}}}\right|^2
+\end{equation}
+$\eta_{\alpha\beta}$ is dimensionless and independent of the absolute value
+of $\chiML$, making it the most robust prediction for comparison with
+experiment.  Absolute intensities require calibrating $\chi^{(2)}_{yyy}$
+from an experimental measurement on the bare monolayer.
+
+\subsection{The sign problem in orbital dipole matrix elements}
+\label{sec:sign_problem}
+
+The Octopus \texttt{Output = matrix\_elements} keyword (\texttt{ks\_me\_dipole})
+writes \emph{absolute values} $|\langle\phi_i|\hat{\mu}|\phi_j\rangle|$.
+Using these in the SOS formula gives a spurious non-zero $\beta$ even for
+centrosymmetric molecules.
+
+\textbf{Solution used in this package:} add
+\texttt{\%OutputMatrixElements ks\_multipoles \%} to the \emph{GS inp}.
+Octopus writes \texttt{ks\_me\_multipoles.\{1,2,3\}} containing \emph{signed}
+spherical multipole matrix elements for all orbital pairs (OO, OV, VV),
+converted to Cartesian via Eq.~\eqref{eq:multipole_cartesian}.
+Verified: $|\text{signed}|=|\texttt{ks\_me\_dipole}|$ to $10^{-12}$\,\AA.
+
+\begin{equation}\label{eq:multipole_cartesian}
+  \langle\phi_i|\hat{x}|\phi_j\rangle = C\times\text{file.3}[i,j],\quad
+  \langle\phi_i|\hat{y}|\phi_j\rangle = C\times\text{file.1}[i,j],\quad
+  \langle\phi_i|\hat{z}|\phi_j\rangle = C\times\text{file.2}[i,j]
+\end{equation}
+with $C=\sqrt{4\pi/3}$.
+
+\subsection{Full SOS \texorpdfstring{$\beta$}{beta} from Octopus: what Casida stores and the exact formula}
+\label{sec:sos_impl}
+
+\subsubsection{What Octopus stores in \texttt{casida\_excitations/}}
+
+For \texttt{lrtddft\_casida}, Octopus stores the eigenvector $F^{(I)}_{ia}$
+of the symmetrised Casida matrix with normalisation:
+\begin{equation}\label{eq:casida_norm}
+  \sum_{ia}[F^{(I)}_{ia}]^2 = 1
+  \;\Longleftrightarrow\;
+  \sum_{ia}[(X^{(I)}_{ia})^2-(Y^{(I)}_{ia})^2]=1
+\end{equation}
+Column~3 of each file equals \texttt{1.000000} uniformly (a theory-level flag, not $\varepsilon_{ia}$).
+
+In the diagonal approximation $(A{-}B)_{ia,jb}\approx\varepsilon_{ia}\delta_{ij}\delta_{ab}$:
+\begin{align}
+  (X^{(I)}{+}Y^{(I)})_{ia} &= F^{(I)}_{ia}\sqrt{\varepsilon_{ia}/\Omega_I}
+  \label{eq:XpY}\\
+  (X^{(I)}{-}Y^{(I)})_{ia} &= F^{(I)}_{ia}\sqrt{\Omega_I/\varepsilon_{ia}}
+  \label{eq:XmY}
+\end{align}
+The TDM formula (Eq.~\ref{eq:tdm}) follows directly from Eq.~\eqref{eq:XpY}
+and the spin-adapted singlet expression $\mu_{gI}=\sqrt{2}\sum_{ia}(X{+}Y)_{ia}d_{ia}$.
+
+\paragraph{Self-consistency test (MgPc, D$_{4h}$, 100 states):}
+$|\beta|_{\mathrm{Frobenius}}=5.2\times10^{-2}\,(e\text{\AA})^3/\text{eV}^2$ against exact
+zero by symmetry.  This sets the \textbf{numerical noise floor} from
+state-sum truncation.  F-perylene gives $\beta_{xxx}=+1.12\times10^{-30}$\,esu,
+which is $16\times$ above the noise floor.
+
+\subsection{Descriptor set $\mathcal{D}$}
+\label{sec:descriptors}
+
+\begin{table}[H]
+\centering
+\caption{Descriptor set per screened configuration.
+  GS = ground-state DFT; TD = TDDFT/Casida.
+  Energies in eV; dipoles in Debye; angles in degrees.
+  Substrate-renormalised quantities are marked with a tilde.
+  Entries marked $\dagger$ are required only for the full SOS model;
+  entries marked $\ddagger$ are required only for the CT term.}
+\label{tab:descriptors}
+\begin{tabularx}{\linewidth}{llXl}
+\toprule
+\textbf{Symbol} & \textbf{Config key} & \textbf{Physical meaning / source} & \textbf{Stage} \\
+\midrule
+$\mu_0$         & \texttt{mu0}           & GS permanent dipole magnitude (Debye) \newline
+                  \textit{From}: Octopus \texttt{info} Dipole section; Gaussian output & GS \\
+$\mu_{0,x/y/z}$ & \texttt{mu\_x/y/z}    & GS dipole Cartesian components (Debye) \newline
+                  \textit{Used by}: EFISH formula (sets $F^{\mathrm{DC}}$ direction) & GS \\
+$\theta,\phi$   & \texttt{theta,phi}     & Tilt and azimuthal angle of molecule on substrate \newline
+                  \textit{From}: geometry / user-set scan range & geometry \\
+$E_{\mathrm{HOMO}}$ & \texttt{E\_HOMO}  & HOMO energy (substrate-renorm.\ via LayerPCM) \newline
+                  \textit{From}: Octopus \texttt{info} Eigenvalues, highest occ.\ orbital & GS \\
+$E_{\mathrm{LUMO}}$ & \texttt{E\_LUMO}  & LUMO energy (substrate-renorm.) & GS \\
+$E_{\mathrm{gap}}$  & \texttt{E\_gap}   & HOMO--LUMO gap (derived) & GS \\
+$\Eeg$          & \texttt{E\_eg}         & Excitation energy of dominant state (eV) \newline
+                  \textit{From}: Octopus \texttt{casida} file, column 2 & TD \\
+$f$             & \texttt{f\_osc}        & Oscillator strength \newline
+                  \textit{From}: Octopus \texttt{casida} file, column 6 & TD \\
+$\muze$         & \texttt{mu\_ge}        & Transition dipole magnitude $|\mu_{ge}|$ (\AA\ $\cdot\,e$) \newline
+                  \textit{From}: $\sqrt{\langle x\rangle^2+\langle y\rangle^2+\langle z\rangle^2}$
+                  from \texttt{casida} & TD \\
+$\mu^{x,y,z}_{ge}$ & \texttt{mu\_ge\_x/y/z} &
+                  Cartesian TDM components (sets $\hat{n}_{ge}$ for $\beta$ tensor) \newline
+                  \textit{From}: Octopus \texttt{casida} columns $\langle x\rangle/\langle y\rangle/\langle z\rangle$ & TD \\
+$\Dmu$          & \texttt{delta\_mu\_eg} & $|\langle e|\hat{\mu}|e\rangle-\langle g|\hat{\mu}|g\rangle|$ \newline
+                  \textit{From}: Gaussian \texttt{Density=Current}; or from $\mu_{\mathrm{bar}}$
+                  diagonal in full SOS & TD \\
+$F^{(I)}_{ia}$$\dagger$ & (internal)    & Full Casida eigenvectors; $\|F\|=1$ \newline
+                  \textit{From}: \texttt{casida\_excitations/NNNNN} & TD/SOS \\
+$\mu^{(v)}_{ab}$$\dagger$ & (internal)  & Virt--virt KS dipole matrix elements (\AA) \newline
+                  \textit{From}: \texttt{ks\_me\_multipoles.\{1,2,3\}}, rows $>N_{\mathrm{occ}}$ & TD/SOS \\
+$\mu^{(o)}_{ij}$$\dagger$ & (internal)  & Occ--occ KS dipole matrix elements (\AA) \newline
+                  \textit{From}: \texttt{ks\_me\_multipoles.\{1,2,3\}}, rows $\leq N_{\mathrm{occ}}$ & TD/SOS \\
+$\varepsilon_{ia}$$\dagger$ & (internal) & KS orbital energy differences (eV) \newline
+                  \textit{From}: \texttt{info} file, \texttt{Eigenvalues [eV]} section & GS \\
+$N_s$           & \texttt{N\_s}          & Surface molecular density (\AA$^{-2}$); user-set & user \\
+$E_{\mathrm{CT}}$$\ddagger$ & \texttt{E\_CT} & CT excitation energy (eV); see Section~\ref{sec:chiint} & opt. \\
+$S_{\mathrm{ov}}$$\ddagger$ & \texttt{S\_overlap} & Molecule--substrate orbital coupling; see Section~\ref{sec:chiint} & opt. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\noindent\textbf{Critical rule:} always use substrate-renormalised energies
+$\Eeg$, $E_{\mathrm{HOMO}}$, $E_{\mathrm{LUMO}}$ from LayerPCM calculations.
+Gas-phase values overestimate resonance denominators by 0.5--2\,eV and
+qualitatively alter the predicted SHG pattern (see Fig.~2b in
+Cocchi et~al.\ 2022).
+
+\subsection{Verification summary (F-perylene/MoS\texorpdfstring{$_2$}{2})}
+\label{sec:verification}
+
+\begin{table}[H]
+\centering
+\caption{End-to-end verification of all $\chi^{(2)}$ pipeline components.
+  Test molecule: F-perylene (C$_{20}$H$_7$F$_5$) on MoS$_2$ (1L, C$_{3v}$);
+  Octopus 14 / LDA / HGH pseudopotentials / LayerPCM.}
+\label{tab:verification}
+\begin{tabularx}{\linewidth}{llXl}
+\toprule
+\textbf{Component} & \textbf{Function} & \textbf{Test / criterion} & \textbf{Status} \\
+\midrule
+TDM reconstruction & \texttt{reconstruct\_tdm\_full\_casida} &
+  Ratio $|\mu_{\mathrm{rec}}|/|\mu_{\mathrm{cas}}|=1.000000$, $\cos\theta=\pm1$ for 100 states &
+  \textbf{Pass} \\
+$\beta=0$ (MgPc, D$_{4h}$) & \texttt{beta\_sos\_casida} &
+  $|\beta|_F=0.052\,(e\text{\AA})^3/\text{eV}^2 \ll \beta_{\text{ref}}$; noise floor set &
+  \textbf{Pass} \\
+Non-zero $\beta$ (F-perylene, in vacuo) & \texttt{beta\_sos\_casida} &
+  $\beta_{xxx}=+1.12\times10^{-30}$\,esu; $16\times$ above noise floor &
+  \textbf{Pass} \\
+$\beta$ substrate renorm.\ (LayerPCM) & \texttt{beta\_sos\_casida} &
+  $|\beta|$ reduced by 55\% vs.\ in vacuo; consistent with $\varepsilon$ values &
+  \textbf{Pass} \\
+EFISH tilt dependence & \texttt{chi2\_efish\_tensor} &
+  $\chi^{(2)}_{\mathrm{EF},zzz}\propto\cos\theta$; maximum at $\theta=0^\circ$;
+  $\varepsilon_\parallel$ vs.\ $\varepsilon_\perp$ correctly routed &
+  \textbf{Pass} \\
+Single-Casida rotation & \texttt{rotate\_chi2} &
+  Matches direct computation; exact for molecular $\beta$ &
+  \textbf{Pass} \\
+MoS$_2$ selection rules & \texttt{MonolayerChi2} &
+  $I_{pp}(\mathrm{ML})=0$ (C$_{3v}$ forbids pp); pp opened by molecule &
+  \textbf{Pass} \\
+$\chi^{(2)}{}_{\mathrm{int}}$ (CT term) & \texttt{chi2\_int\_tensor} &
+  Implemented; tested for Anderson-model estimate; PDOS source pending &
+  \textit{Partial} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Complete workflow pipeline}
+\label{sec:pipeline}
+
+\medskip
+\noindent\fbox{\begin{minipage}{0.95\linewidth}
+\begin{enumerate}[noitemsep,label=\textbf{\arabic*.}]
+  \item \textbf{Generate + screen} molecular structures (\texttt{pre\_gen.py})
+  \item \textbf{DFT/TDDFT} on selected molecules (Gaussian or Octopus+LayerPCM)
+  \item \textbf{Post-process}: extract descriptors $\mathcal{D}$ to CSV/JSON
+  \item \textbf{Build} $\chihyb(\mathcal{D}) = \chiML+\chimol+\chiEF+\chiint$
+  \item \textbf{Compute SHG}: $I_{pp},I_{sp},I_{ss},\ldots$ vs $\theta,\phi,\omega$
+  \item \textbf{Store} in seed database + generate plots
+\end{enumerate}
+\end{minipage}}
+\medskip
+
+\begin{enumerate}[itemsep=4pt]
+  \item \textbf{Molecular generation and screening.}
+        \cmd{python main.py --build-workflow cfg.yml} calls
+        \file{pre\_gen.py} to enumerate substituted structures,
+        applies dipole/symmetry filters, and writes DFT input folders.
+
+  \item \textbf{DFT/TDDFT calculations.}
+        GS + LayerPCM with \texttt{OutputMatrixElements ks\_multipoles}
+        provides substrate-renormalised frontier energies and signed
+        orbital dipole matrix elements.
+        Casida (reading the same GS restart/static basis) provides
+        $\Omega_I$, $\mu_{ge}^{x,y,z}$, $F_{ia}^{(I)}$.
+
+  \item \textbf{Post-processing.}
+        \cmd{python main.py octopus pp cfg.yml} runs \file{oct\_wfpp.py}:
+        reads \texttt{info} (eigenvalues, GS dipole), \texttt{casida}
+        (excitation spectrum), \texttt{casida\_excitations/}
+        (Casida eigenvectors), \texttt{ks\_me\_multipoles.\{1,2,3\}}
+        (signed dipole matrix elements), and writes descriptor CSV.
+
+  \item \textbf{$\chi^{(2)}$ model.}
+        \cmd{python main.py chi2 run cfg.yml} calls
+        \texttt{chi2.chi2\_model.run()}, which:
+        (a)~loads the descriptor CSV,
+        (b)~builds $\beta^{\mathrm{mol}}$ via \texttt{beta\_sos\_casida()},
+        (c)~evaluates Eq.~\eqref{eq:chi2eff} for every
+            (molecule $\times$ $\theta$ $\times$ $\omega$) combination,
+        (d)~writes SHG intensities and enhancement factors to JSON.
+
+  \item \textbf{Plots.}
+        \cmd{python main.py chi2 plot cfg.yml} generates polar azimuthal
+        scans, tilt-angle scans, violin distributions, and (if applicable)
+        twist-angle scans for bilayer substrates.
+\end{enumerate}
+
+\subsection{WP1 production example: perylene screening run}
+\label{sec:wp1_production_example}
+
+The first WP1 production tests used perylene as the parent rylene backbone
+and fluorine as a simple electron-withdrawing substituent.  This example is
+documented in \file{reports\_slides/report A8 NOA WP1 13.2.2026.pptx} and
+is useful as a concrete scale reference for the automated workflow.
+
+\subsubsection{Structure enumeration}
+
+The preprocessing stage detected 12 candidate substitution sites on perylene
+and enumerated substitution orders $k=1,\ldots,12$.  The raw combinatorial
+space contained 4095 substituted patterns; symmetry-equivalence filtering
+reduced this to 1071 inequivalent structures.  The structures were embedded
+with RDKit and ranked by the estimated permanent dipole moment:
+\begin{lstlisting}
+[sites] detected 12 candidate substitution sites
+[summary] tried=4095 kept(inequivalent)=1071 -> structures
+[dipole] wrote 1071 entries to: structures/dipoles.csv
+\end{lstlisting}
+In the historical standalone workflow this was launched as:
+\begin{lstlisting}
+python pre.py perylene.xyz --outdir structures --species F \
+  --k-range 1 12 --top-n 5 --save-only-top
+\end{lstlisting}
+In the current package, the same stage is controlled by the
+\texttt{generation:} block of the YAML configuration and launched through:
+\begin{lstlisting}
+python main.py --build-workflow cfg.yml
+\end{lstlisting}
+Internally, this calls \file{vendor/pre\_gen.py}.
+
+\subsubsection{Gaussian workflow generation and monitoring}
+
+For each selected structure, the Gaussian workflow generated one folder per
+molecule with stage subfolders for geometry optimisation and single-point
+neutral/anion/cation calculations:
+\begin{itemize}[itemsep=2pt]
+  \item \texttt{stage\_opt}: geometry optimisation;
+  \item \texttt{stage\_sp\_neutral}: neutral single point, dipole and frontier levels;
+  \item \texttt{stage\_sp\_anion}: electron affinity estimate;
+  \item \texttt{stage\_sp\_cation}: ionisation potential estimate.
+\end{itemize}
+The historical script was:
+\begin{lstlisting}
+python prep_gaussian_workflow.py --inp structures/ \
+  --config workflow_config.yaml --array --out prod_runs
+\end{lstlisting}
+In \pkg{}, this is produced from the \texttt{gaussian:} YAML block by:
+\begin{lstlisting}
+python main.py --build-workflow cfg.yml
+\end{lstlisting}
+with \texttt{gaussian.enabled: true}.  The generated workflow contains
+\file{submit\_all.sh}, array helpers and \file{status.py}.  A typical
+completed status report from the production slides was:
+\begin{lstlisting}
+[######################] 100%
+[SUMMARY] done=200/200 running=0 pending=0 error=0 todo=0
+\end{lstlisting}
+
+\subsubsection{Gaussian post-processing and descriptor ranking}
+
+The standalone post-processor parsed Gaussian outputs for 1071 systems in
+parallel and wrote CSV/JSON/DAT summaries:
+\begin{lstlisting}
+python gaussian_pp.py --root wf_gaussian/ --parallel 16
+[OK] Systems parsed: 1071
+[OK] CSV : gaussian_summary.csv
+[OK] JSON: gaussian_summary.json
+[OK] DAT : gaussian_summary.dat
+\end{lstlisting}
+The current package entry point is:
+\begin{lstlisting}
+python main.py gaussian pp cfg.yml
+python main.py gaussian plot cfg.yml
+\end{lstlisting}
+The descriptor table contains the point group, SHG-allowed symmetry flag,
+substituent counts, dipole vector $(\mu_x,\mu_y,\mu_z)$, total dipole,
+electron affinity, ionisation potential and single-particle gap.  These
+quantities are then used for level-alignment analysis against substrate band
+edges and for ranking candidates by symmetry, dipole projection and expected
+resonance at $\omega$ or $2\omega$.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Historical WP1 script} & \textbf{Current package interface} \\
+\midrule
+\file{pre.py} &
+  \cmd{python main.py --build-workflow cfg.yml}
+  with \texttt{generation.enabled: true} \\
+\file{prep\_gaussian\_workflow.py} &
+  \cmd{python main.py --build-workflow cfg.yml}
+  with \texttt{gaussian.enabled: true} \\
+\file{status.py} in generated run folder &
+  unchanged generated monitor for Gaussian/Octopus workflow roots \\
+\file{gaussian\_pp.py} &
+  \cmd{python main.py gaussian pp cfg.yml} \\
+\file{plot\_data.py} / standalone plotting &
+  \cmd{python main.py gaussian plot cfg.yml} and
+  \cmd{python main.py chi2 plot pp.yml} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+This historical run is the practical origin of the current package design:
+the separate preprocessing, workflow-generation and post-processing scripts
+were consolidated under \file{main.py}, while the generated SLURM workflow
+folders remain transparent and restartable.
+
+\subsection{Bilayer substrate and twist-angle scan}
+
+A twisted bilayer substrate (two C$_{3v}$ monolayers rotated by $\Delta\phi$)
+is modelled by \texttt{chi2.substrate.BilayerChi2}:
+\begin{equation}
+  \chi^{(2)}_{\mathrm{bilayer}} = \chi^{(2)}_1 + R_z(\Delta\phi)\,\chi^{(2)}_2\,R_z^T(\Delta\phi)
+\end{equation}
+At $\Delta\phi=0^\circ$ the two layers interfere constructively;
+at $\Delta\phi=60^\circ$ they cancel.  Run a twist scan with:
+\begin{lstlisting}
+python main.py chi2 run cfg.yml --twist-range 0 60 5   # 0 to 60 deg, step 5
+\end{lstlisting}
+
+\subsection{How each molecular parameter affects SHG}
+\label{sec:sensitivity}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Parameter} & \textbf{Effect on $\chihyb$} \\
+\midrule
+$\mu_0$ (GS dipole) &
+  Drives $\chiEF\propto\mu_0\cos\theta/\varepsilon_\perp$.
+  Flatter molecule ($\theta\to0^\circ$) maximises out-of-plane channel. \\
+$\mu_{ge}$ (TDM) &
+  Controls SOS numerator: $\chimol\propto\mu_{ge}^2\Delta\mu$.
+  Determines which polarisation channels are enhanced. \\
+$\Eeg$ (excitation energy) &
+  SOS denominator: resonance at $\Omega_I=2\hbar\omega$ or $\Omega_I=\hbar\omega$
+  gives $10\times$--$100\times$ enhancement. \\
+$\Delta\mu$ (excited-state dipole shift) &
+  Diagonal of $\bar{\mu}_{nn}$: from orbital centroid shift on excitation.
+  Large for push-pull CT transitions. \\
+$\theta$ (tilt angle) &
+  Controls which tensor components are active.
+  Flat: in-plane $\beta$ only.
+  Upright: out-of-plane $zzz$ channel opens. \\
+Symmetry &
+  Centrosymmetric molecule: $\beta=0$ exactly (Neumann).
+  C$_{2v}$/$C_s$: restricted allowed components.
+  C$_1$: all 27 components nonzero. \\
+$N_s$ &
+  All molecular contributions scale linearly: $\chimol,\chiEF,\chiint\propto N_s$. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%% =========================================================================
+\section{Automated screening of functionalized molecular adsorbates}
+\label{sec:screening}
+%% =========================================================================
+
+This section describes the high-throughput molecular generation and
+pre-screening stage (\file{vendor/pre\_gen.py}), which corresponds to
+the first computational step of WP1.
+
+\subsection{Scientific rationale}
+
+Rylene dyes (naphthalene, perylene, terrylene, quaterrylene, \ldots) and
+related carbon-conjugated backbones offer a chemically well-defined platform
+for molecular adsorbate design: their planar, extended $\pi$-conjugated
+network allows systematic edge functionalization with electron-withdrawing
+or -donating groups, generating tunable permanent dipoles and frontier-orbital
+energies.  By varying the backbone length and substituent pattern, two key
+design objectives of WP1 can be targeted simultaneously:
+
+\begin{enumerate}[itemsep=2pt]
+  \item \textbf{Mid-gap state engineering}: tune the HOMO of the dye relative
+        to the band edges of the 2D substrate (type-II alignment) so that it
+        acts as a spatially localized intergap state, analogous to a defect
+        in the substrate but chemically tunable.
+
+  \item \textbf{Enhanced $\chi^{(2)}$ response}: introduce a large permanent
+        dipole moment and a strong low-energy transition dipole by combining
+        electron-withdrawing and -donating groups at opposite edges of the
+        backbone (push-pull configuration), maximising $\beta$ and the
+        in-plane components of $\chihyb$.
+\end{enumerate}
+
+\noindent The package is \textbf{not} limited to rylene dyes: any parent
+molecule provided as a SMILES string or XYZ file can be used, and the pool
+of allowed substituents is fully user-defined in the YAML.
+
+\subsection{Generation algorithm}
+
+Given a parent molecule and a set of allowed substituents, the algorithm:
+\begin{enumerate}[itemsep=2pt]
+  \item Identifies all aromatic C--H bonds as potential substitution sites.
+  \item Optionally restricts sites to user-specified indices
+        (\texttt{sites:~[3,7,11,\ldots]}).
+  \item Enumerates all combinations of $k$ substituents
+        ($k$ from \texttt{n\_substituents}) placed at distinct sites.
+  \item Removes symmetry-equivalent structures via canonical SMILES comparison.
+  \item Generates 3D coordinates using RDKit ETKDGv3 + planarity-preservation
+        algorithm (Section~\ref{sec:planarity}).
+  \item Estimates the permanent dipole moment from Gasteiger partial charges
+        and ranks/filters structures by dipole, HOMO--LUMO gap, or
+        substitution pattern.
+\end{enumerate}
+
+\subsection{Planarity preservation}
+\label{sec:planarity}
+
+For planar backbones (rylene dyes, porphyrins, phthalocyanines,
+perylene bisimides, \ldots), the following procedure prevents RDKit
+from producing spurious out-of-plane atom positions that would cause
+steric clashes and distort the geometry:
+
+\begin{enumerate}[itemsep=2pt]
+  \item Embed the substituted molecule with ETKDGv3 without coordinate
+        constraints (avoids H-removal index-shift artefacts from constrained embedding).
+  \item Scaffold-match: find backbone atom indices in the product via substructure search.
+  \item Rigid alignment of backbone atoms to the reference planar pose (\texttt{rdMolAlign.AlignMol}).
+  \item Pin backbone atom coordinates exactly to the reference pose.
+  \item \textbf{Plane-snap}: project all non-backbone heavy atoms to $z=0$.
+  \item MM relaxation (UFF/MMFF94) with frozen backbone atoms --- non-planar
+        groups (CF$_3$, NH$_2$ H atoms) relax naturally to their equilibrium geometry.
+  \item Re-pin backbone to remove any MM drift.
+  \item VdW-aware clash resolution with per-element radii and 1-2/1-3 bond exclusions.
+  \item X--H bond-length correction back to ideal covalent values.
+\end{enumerate}
+
+\subsection{Symmetry and level-alignment filters}
+
+After generation, each structure can be filtered by:
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{Minimum dipole moment} (\texttt{min\_dipole\_D}): removes centrosymmetric
+        or near-symmetric structures with $|\mu_0|<$ threshold.  Structures with
+        $\mu_0=0$ by symmetry have $\beta=0$ (Neumann's principle) and are discarded
+        for the $\chi^{(2)}$ screening.
+  \item \textbf{Point-group filter} (\texttt{symmetry\_filter}): structures with
+        inversion symmetry (D$_{2h}$, D$_{4h}$, \ldots) are flagged and excluded.
+  \item \textbf{Level-alignment estimate}: using the Gasteiger-estimated ionisation
+        potential and electron affinity, structures with expected type-II alignment
+        (HOMO inside the substrate band gap) are ranked higher.
+\end{itemize}
+
+%% =========================================================================
+\section{DFT workflows}
+\label{sec:dft}
+%% =========================================================================
+
+\subsection{Overview}
+
+For each molecule surviving the pre-screening, a complete DFT/TDDFT
+calculation provides the physical descriptors needed by the $\chi^{(2)}$
+model (Section~\ref{sec:chi2}).  Two codes are supported:
+\textbf{Gaussian~16} (convenient for organic molecules, handles hybrid
+functionals efficiently) and \textbf{Octopus} (real-space grid, native
+LayerPCM, Casida LR-TDDFT with full matrix elements output).
+
+\subsection{Gaussian 16 workflow}
+
+\paragraph{Geometry and ground-state.}
+A B3LYP/6-311+G(d,p) (or user-defined) optimisation followed by a
+single-point with the same functional produces:
+\begin{itemize}[itemsep=2pt]
+  \item Frontier orbital energies $E_{\mathrm{HOMO}}$, $E_{\mathrm{LUMO}}$.
+  \item Ground-state permanent dipole $\boldsymbol{\mu}_0$ (magnitude and
+        direction relative to the molecular frame).
+  \item HOMO/LUMO spatial distribution (for level-alignment assessment).
+\end{itemize}
+
+\paragraph{TDDFT excitations.}
+Adding \texttt{TD(NStates=50)} to the route section gives:
+\begin{itemize}[itemsep=2pt]
+  \item Excitation energies $E_{eg}$ and oscillator strengths $f$.
+  \item Transition dipole moments $\mu_{ge}^{x,y,z}$ in Debye (Cartesian
+        components relative to the molecular frame --- essential for the
+        directional $\beta$ tensor construction).
+  \item Excited-state permanent dipole (with \texttt{Density=Current}):
+        $\Delta\mu_{eg} = \langle e|\hat{\mu}|e\rangle - \langle g|\hat{\mu}|g\rangle$.
+\end{itemize}
+The post-processor (\file{g16\_wfpp.py}) reads these quantities and writes
+them into the canonical descriptor CSV.
+
+\subsection{Octopus DFT + LayerPCM}
+\label{sec:oct_layerpcm}
+
+\subsubsection{Why Octopus + LayerPCM?}
+
+Octopus provides a native implementation of LayerPCM~[Krumland et~al.\
+2021], the implicit dielectric model that accounts for substrate screening
+through the layer's dielectric constants $\varepsilon_\parallel$ and
+$\varepsilon_\perp$.  Running the GS calculation with LayerPCM and then
+performing Casida LR-TDDFT on top of the renormalised wavefunctions
+gives substrate-corrected:
+\begin{itemize}[itemsep=2pt]
+  \item Frontier orbital energies (HOMO/LUMO renormalisation by image-charge
+        and polarisation effects).
+  \item Permanent dipole moment $\boldsymbol{\mu}_0$ (slightly enhanced by
+        substrate polarisation).
+  \item Full Casida excitation spectrum: energies $\Omega_I$, transition dipoles
+        $\mu_{ge}^{x,y,z}$, oscillator strengths $f$.
+  \item KS multipole matrix elements $\langle\phi_p|\hat{r}|{\phi_q}\rangle$
+        for all orbital pairs (OO, OV, VV) --- needed for the full SOS $\beta$.
+\end{itemize}
+
+\subsubsection{Required Octopus \texttt{inp} keywords}
+
+\textbf{Ground-state inp} (run first):
+\begin{lstlisting}
+FromScratch=yes
+CalculationMode=gs
+ExperimentalFeatures=yes
+Radius=5*Angstrom
+Spacing=0.16*Angstrom
+UnitsOutput=eV_Angstrom
+XYZCoordinates='../geo.xyz'
+ExtraStates=100               # empty states for Casida active space
+PseudopotentialSet=hgh_lda
+
+# KS multipole matrix elements -- REQUIRED for the full SOS beta formula.
+# Produces static/ks_me_multipoles.{1,2,3} in the same orbital basis
+# that the Casida run will use (reads from GS restart).
+%Output
+ matrix_elements
+%
+%OutputMatrixElements
+ ks_multipoles
+%
+OutputMEMultipoles = 1
+
+PCMCalculation=true
+PCMCalcMethod=pcm_direct
+PCMStaticEpsilon=1.0
+LayerPCMIncludeSubstrate = yes
+
+%LayerPCMSurfacePoint
+  0.0*Angstrom | 0.0*Angstrom | -3.30*Angstrom   # substrate surface z
+%
+
+%LayerPCMSurfaceNormalVector
+  0.0 | 0.0 | 1.0
+%
+
+%LayerPCMLayers
+  5.46*Angstrom | eq | 16.52 | 10.08  # thickness | model | eps_para | eps_perp
+  substrate     | eq | 1.0   | 1.0    # semi-infinite substrate (vacuum here)
+%
+
+%OutputMatrixElements
+  ks_multipoles   # writes ks_me_multipoles.{1,2,3} -- REQUIRED for SOS beta
+%
+OutputMEMultipoles = 1
+\end{lstlisting}
+
+\textbf{Casida inp} (runs in \texttt{casida/} subdir; reads GS restart from \texttt{../}):
+\begin{lstlisting}
+FromScratch=yes               # redo Casida diag even if restart exists
+CalculationMode=casida        # reads GS wavefunctions from ../restart/gs/
+ExperimentalFeatures=yes
+Radius=5*Angstrom
+Spacing=0.16*Angstrom
+UnitsOutput=eV_Angstrom
+XYZCoordinates='../geo.xyz'   # geometry from parent directory
+ExtraStates=100
+PseudopotentialSet=hgh_lda
+
+CasidaKSEnergyWindow  = 30*eV          # active space energy window
+CasidaPrintExcitations= "1-100"        # writes casida_excitations/NNNNN
+
+# NOTE: OutputMatrixElements ks_multipoles is NOT repeated here.
+# It belongs in the GS inp (above), where static/ks_me_multipoles.{1,2,3}
+# are produced in the same orbital basis that the Casida reads.
+\end{lstlisting}
+
+\textbf{Critical note on orbital basis consistency.}
+The KS multipole matrix elements $d_{ia}^\alpha =
+\sqrt{4\pi/3}\langle\phi_i|\hat{r}_\alpha|\phi_j\rangle$
+and the Casida eigenvectors $F_{ia}^{(I)}$ (from \texttt{casida\_excitations/})
+must be computed with the same orbital basis.  Running
+\texttt{OutputMatrixElements} in the \emph{GS inp} and then running Casida
+from that GS restart guarantees this consistency in this workflow.  Violation
+of this requirement produces ratios
+$|\mu_{\mathrm{rec}}|/|\mu_{\mathrm{cas}}|\neq 1$.
+
+\subsubsection{Tilt-angle LayerPCM strategy}
+\label{sec:tilt_lpcm}
+
+For a tilt-angle scan, three strategies are available (set via
+\texttt{octopus.tilt.interpolate}):
+
+\begin{description}[style=nextline]
+  \item[\texttt{none} (default, one calculation):]
+    Run LayerPCM GS + Casida at $\theta_0=0^\circ$ only.
+    Rotate $\beta^{\mathrm{mol}}$ exactly to any tilt angle
+    via the Euler rotation (Section~\ref{sec:single_casida_rotation}).
+    The substrate screening of $\beta$ is assumed constant (varies $< 10\%$
+    between $\theta=0^\circ$ and $\theta=90^\circ$ for physisorbed molecules).
+
+  \item[\texttt{linear} / \texttt{cubic} (two/three calculations):]
+    Run LayerPCM GS + Casida at $\theta = 0^\circ, 90^\circ$ (linear) or
+    $\theta = 0^\circ, 45^\circ, 90^\circ$ (cubic).
+    Compute $\beta^{\mathrm{mol}}(\theta)$ at each sampled angle.
+    Interpolate all independent tensor components of $\beta$ as a
+    function of $\theta$ using linear or cubic spline interpolation.
+    For any intermediate $\theta$, use the interpolated $\beta^{\mathrm{mol}}$
+    rotated to the lab frame.
+    This captures the tilt-dependent substrate screening while requiring
+    only 2--3 Casida calculations instead of one per angle.
+\end{description}
+
+%% =========================================================================
+\section{Configuration reference (YAML)}
+\label{sec:yaml}
+%% =========================================================================
+
+All workflow parameters are controlled by a single YAML file.
+Generate a fully annotated template with
+\cmd{python main.py --init-config cfg.yml -W~2}.
+
+\subsection{Top-level sections}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Section} & \textbf{Purpose} \\
+\midrule
+\texttt{shared}        & Parent molecule XYZ path, structures folder \\
+\texttt{build}         & Preprocessing flags, dry-run, verbosity level \\
+\texttt{preprocessing} & \file{pre\_gen.py} settings (substituents, k-range, planarity) \\
+\texttt{geo\_align}    & Geometry alignment: axis, plane, surface-normal direction \\
+\texttt{slurm}         & Shared SLURM settings (partition, memory, time; overridable per code) \\
+\texttt{submit}        & Job submission throttle (max concurrent jobs) \\
+\texttt{gaussian}      & Gaussian-16 route, basis set, SLURM overrides \\
+\texttt{octopus}       & Octopus spacing, radius, LayerPCM block, tilt-angle list \\
+\texttt{chi2}          & Substrate definition, $\omega$, $\gamma$, tilt scan, plots \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Key YAML blocks with annotated examples}
+
+\subsubsection{Preprocessing block}
+
+\begin{lstlisting}
+preprocessing:
+  # Parent molecule: provide either a SMILES string OR a path to an XYZ file
+  parent_smiles: "c1ccc2ccc3cccc4ccc1c2c34"   # perylene backbone (SMILES)
+  # parent_xyz: /path/to/parent.xyz             # alternative: XYZ file path
+
+  substituents:                  # pool of functional groups to attach
+    withdrawing: [F, Cl, CN, NO2, CF3]
+    donating:    [NH2, OH, OMe, NMe2]
+  n_substituents: [1, 2, 3]      # number of substituents to attach simultaneously
+  sites: all                     # 'all' or list of site indices (1-based)
+  preserve_planarity: true       # project non-backbone atoms to z=0 plane
+  rank_by: dipole                # 'dipole', 'gap', or 'none'
+  min_dipole_D: 2.0              # pre-filter: discard structures with |mu0| < 2 D
+  # Note: symmetry-equivalent duplicate removal is always performed.
+  max_structures: 200            # cap on generated structures per substituent count
+\end{lstlisting}
+
+\subsubsection{Octopus + LayerPCM block}
+
+\begin{lstlisting}
+octopus:
+  # Ground-state settings
+  gs:
+    spacing_ang: 0.16            # real-space grid spacing
+    radius_ang:  5.0             # simulation sphere radius
+    extra_states: 100            # empty states for Casida
+    xc: lda_x+lda_c_pz          # exchange-correlation functional
+    pseudopotentials: hgh_lda
+    output_matrix_elements: true # writes ks_me_multipoles.{1,2,3}
+    # LayerPCM substrate block:
+    layerpcm:
+      enabled: true
+      surface_point_ang: [0.0, 0.0, -3.30]  # position of substrate surface
+      surface_normal: [0.0, 0.0, 1.0]       # z = out-of-plane
+      layers:
+        - {thickness_ang: 5.46, eps_para: 16.52, eps_perp: 10.08}  # MoS2 monolayer
+        - {substrate, eps_para: 1.0,  eps_perp: 1.0}               # semi-infinite below
+      include_reflection: false
+  # Casida (LR-TDDFT) settings
+  casida:
+    theory_level: lrtddft_casida # full Casida (verified formula)
+    energy_window_eV: 30.0       # max excitation energy
+    n_excitations: 100           # states to print
+    write_transitions: true      # writes casida_excitations/NNNNN
+    # NOTE: output_matrix_elements (ks_multipoles) is in the GS block above,
+    # not here. The Casida reads from the GS static/ directory automatically.
+  # Tilt-angle scan
+  tilt:
+    angles_deg: [0, 45, 90]     # LayerPCM calculations at these angles
+    interpolate: cubic           # 'none', 'linear', or 'cubic'
+  slurm:
+    partition: hpc
+    time: "24:00:00"
+    memory: "32G"
+    ntasks: 16
+\end{lstlisting}
+
+\subsubsection{chi2 model block}
+
+\begin{lstlisting}
+chi2:
+  outdir: chi2_results
+
+  # Substrate (preset, multilayer, or from external DFT bundle)
+  substrate:
+    type: bilayer                # monolayer | bilayer | multilayer | from_dft
+    material: MoS2               # layer 1 (preset name)
+    material2: MoS2              # layer 2 for bilayer
+    orientation_deg: 0.0         # layer-1 in-plane orientation (deg)
+    orientation2_deg: 0.0        # layer-2 in-plane orientation (deg)
+    # optional χ3 overrides (symmetry-allowed families):
+    # chi3_xxxx: 1.0
+    # chi3_xxyy: 0.3
+    # chi3_xxzz: 0.3
+    # chi3_zzxx: 0.3
+    # chi3_zzzz: 1.0
+    twist_range: [0, 60, 10]     # bilayer twist scan [start, stop, step]
+    # multilayer example:
+    # type: multilayer
+    # layers:
+    #   - {material: MoS2, orientation_deg: 0.0, twist_deg: 0.0}
+    #   - {material: WSe2, orientation_deg: 0.0, twist_range: [0, 60, 5]}
+    # scan_layer: 2
+    # from_dft example:
+    # type: from_dft
+    # dft_path: /path/to/substrate_sos.npz
+    # inversion_symmetric: false
+
+  # EFISH dielectric screening (if omitted, falls back to LayerPCM first layer)
+  dielectric:
+    eps_para: 16.52              # in-plane dielectric constant
+    eps_perp: 10.08              # out-of-plane dielectric constant
+    # multilayer alternative:
+    # layers:
+    #   - {eps_para: 16.52, eps_perp: 10.08}
+    #   - {eps_para: 13.50, eps_perp:  8.20}
+
+  N_s: 0.01                      # molecular surface density (molecules/Ang^2)
+  omega_eV: 0.0                  # photon energy (0 = static limit)
+  gamma_eV: 0.05                 # molecular linewidth
+  gamma_CT_eV: 0.10              # CT linewidth
+
+  use_sos: false                 # true -> full SOS beta from Casida/static data
+  f_thresh: 0.001                # oscillator-strength cutoff in SOS path
+  sos_max_states: null           # optional cap on SOS states (top by oscillator strength)
+  jobs: 1                        # parallel workers for chi2 tensor assembly
+  progress: true                 # show progress bar during chi2 tensor assembly
+  tddft_csv: null                # optional TDDFT CSV override
+  system_select: null            # optional include filter (glob), e.g. perylene_*_F-F*
+  system_exclude: null           # optional exclude filter (glob), scalar or list
+
+  channels: [pp, ps, sp, ss, pz, sz, zp, zs]  # channels to compute/plot
+  twist_channel: [pp]                          # channel(s) for global twist scan: scalar or list
+  n_phi: 360                                   # azimuthal sampling points
+  normalise_polar: false                       # false -> keep absolute (unnormalized) polar intensity
+  log_violin: false                            # logarithmic y-axis in violin plots
+  orientation_average_plot: false              # also plot global orientation-averaged SHG
+  orientation_average_method: dataset          # dataset | random_euler
+  orientation_average_samples: 1000            # random_euler Monte Carlo samples
+  orientation_average_rng_seed: null           # optional RNG seed
+  orientation_average_theta_max_deg: 180.0     # random-euler theta range [0, theta_max]
+  twist_polar_plot: true                       # if twist scan exists: polar plots coloured by twist
+  dpi: 150                                     # PNG resolution
+
+  # Optional charge-transfer/interface term
+  chi2_int:
+    enabled: false
+    source: manual               # manual | anderson_model | pdos
+    E_CT_eV: null                # used when source=manual
+    S_overlap: null              # used when source=manual
+
+  save_database: false
+  db_path: screening.ndjson
+\end{lstlisting}
+
+%% =========================================================================
+\section{Package structure and installation}
+%% =========================================================================
+
+\begin{verbatim}
+NOA_v2_3_pkg/
+|-- main.py               Entry point (CLI)
+|-- core/
+|   |-- config_io.py      YAML loader and template writer
+|   `-- workflow.py       Orchestrator (build, pp, plot, chi2)
+|-- vendor/               DFT workflow scripts
+|   |-- pre_gen.py        Molecular generation and screening
+|   |-- oct_wfgen.py      Octopus input generator
+|   |-- oct_wfpp.py       Octopus post-processor (incl. SOS beta)
+|   |-- oct_wfplot.py     Octopus plotting
+|   |-- g16_wfgen.py      Gaussian 16 input generator
+|   |-- g16_wfpp.py       Gaussian 16 post-processor
+|   |-- g16_wfplot.py     Gaussian 16 plotting
+|   `-- compare_tdm.py    TDM reconstruction verification utility
+|-- preprocessing/
+|   `-- geo_align.py      Geometry alignment and tilt-angle rotation
+|-- chi2/
+|   |-- descriptors.py    Descriptor loader and merger (CSV/JSON)
+|   |-- substrate.py      Substrate chi2/chi3 tensors (parametric + DFT)
+|   |-- tensor.py         chi2_eff computation, SOS beta, SHG amplitudes
+|   |-- shg_pattern.py    Polar, violin, twist-scan, tilt-scan plots
+|   `-- chi2_model.py     End-to-end pipeline runner
+|-- utils/
+|   |-- remove_dupl.py    Duplicate file remover
+|   `-- symdet.py         Point-group detector
+|-- yaml_templates/       Workflow and post-processing YAML examples
+|-- tests/                Small test systems and package test material
+`-- documentation/        This manual + LaTeX source
+\end{verbatim}
+
+%% =========================================================================
+\section{Quick start}
+%% =========================================================================
+
+\begin{lstlisting}
+# Step 1: generate annotated YAML template
+python main.py --init-config cfg.yml -W 2
+
+# Optional: generate a post-processing-only template
+python main.py --init-pp-config pp.yml -V 2
+
+# Step 2: generate substituted molecular structures + DFT inputs
+python main.py --build-workflow cfg.yml
+
+# Step 3 (cluster): run DFT jobs, then post-process
+python main.py octopus pp   cfg.yml   # or: gaussian pp
+python main.py octopus plot cfg.yml
+
+# Step 4: evaluate chi2 SHG model and generate plots
+python main.py chi2 run  pp.yml
+python main.py chi2 run  pp.yml --substrate WSe2 --omega-eV 1.55
+python main.py chi2 run  pp.yml --twist-range 0 60 5
+python main.py chi2 plot pp.yml
+
+# Alternative top-level post-processing launcher
+python main.py --pp pp.yml
+\end{lstlisting}
+
+The scratch-level \file{../test/} folder is reserved for quick
+post-processing checks on existing summaries. It can contain lightweight
+CLI scripts, YAML snippets, and generated figures without modifying the
+production DFT workflow folders.
+
+%% =========================================================================
+\section{Command reference}
+\label{sec:commands}
+%% =========================================================================
+
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Command} & \textbf{Action} \\
+\midrule
+\cmd{--init-config cfg.yml -W 2} & Generate fully annotated YAML template \\
+\cmd{--init-pp-config pp.yml -V 2} & Generate chi2 post-processing YAML template \\
+\cmd{--build-workflow cfg.yml} & Enumerate structures + generate DFT inputs \\
+\cmd{--pp pp.yml} & Run chi2 post-processing pipeline from YAML config \\
+\cmd{gaussian pp cfg.yml} & Post-process Gaussian output to descriptor CSV \\
+\cmd{gaussian plot cfg.yml} & Generate Gaussian plots \\
+\cmd{octopus pp cfg.yml} & Post-process Octopus output (incl.\ SOS $\beta$) \\
+\cmd{octopus plot cfg.yml} & Generate Octopus plots \\
+\cmd{chi2 run pp.yml} & Evaluate full $\chihyb$ model; write summary CSV + plots \\
+\cmd{chi2 plot pp.yml} & Generate SHG pattern plots (polar, tilt, twist) \\
+\cmd{chi2 run ... --substrate WSe2} & Override substrate preset \\
+\cmd{chi2 run ... --omega-eV 1.55} & Override laser frequency (1.55\,eV = 800\,nm) \\
+\cmd{chi2 run ... --twist-range 0 60 5} & Twist-angle scan for bilayer \\
+\bottomrule
+\end{tabularx}
+
+%% =========================================================================
+\section{Dependencies}
+\label{sec:deps}
+%% =========================================================================
+
+\begin{tabularx}{\linewidth}{llX}
+\toprule
+\textbf{Package} & \textbf{Version} & \textbf{Purpose} \\
+\midrule
+Python & $\geq3.10$ & \\
+NumPy & $\geq1.24$ & Array operations, einsum contractions \\
+SciPy & $\geq1.10$ & Spline interpolation for tilt-angle scan \\
+Pandas & $\geq2.0$ & Descriptor CSV I/O \\
+RDKit & $\geq2023.09$ & Molecular generation, SMILES, 3D embedding \\
+Matplotlib & $\geq3.7$ & Plotting \\
+PyYAML & $\geq6.0$ & Configuration loading \\
+\midrule
+\textit{DFT codes} & & \\
+Octopus & $\geq13$ & GS + LayerPCM + Casida LR-TDDFT \\
+Gaussian 16 & any & GS + TDDFT (optional alternative to Octopus) \\
+\bottomrule
+\end{tabularx}
+
+
+\end{document}

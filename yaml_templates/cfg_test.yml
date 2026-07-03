@@ -1,0 +1,240 @@
+# =============================================================================
+# workflow_pkg  —  Integrated DFT Screening Configuration
+# =============================================================================
+# Project A8|Cocchi (NOA CRC) — WP1: Screening of functionalized rylene dyes
+#
+# Commands:
+#   python main.py --init-config cfg.yml    # write annotated template
+#   python main.py --build-workflow cfg.yml # generate all DFT workflow folders
+#   python main.py octopus pp   cfg.yml     # post-process Octopus output
+#   python main.py gaussian pp  cfg.yml     # post-process Gaussian output
+#   python main.py chi2 run     cfg.yml     # evaluate chi2 SHG model
+# =============================================================================
+
+shared:
+  input_structure: perylene.xyz        # Parent molecule (XYZ/SDF/MOL) used when
+                                       # generation.enabled = false
+  structures_dir:  structures          # Folder where generated/aligned XYZs live
+  basename: null                       # Optional prefix for generated filenames
+
+
+# =============================================================================
+# STRUCTURE GENERATION  (pre_gen.py)
+# =============================================================================
+# Enumerate symmetry-inequivalent substituted derivatives of the parent
+# molecule, embed 3D coordinates, rank by permanent dipole moment.
+# Set enabled: false to skip and use structures_dir directly.
+
+generation:
+  enabled: true                        # false → use existing structures_dir
+  parent: perylene.xyz                 # Parent molecule (XYZ or SMILES)
+  outdir: structures                   # Output directory for generated XYZs
+  substituents: [F, Cl, CN, NH2, NO2] # Functional groups to enumerate
+  n_substituents: [1, 2]              # [kmin, kmax] substitution counts
+  sites: all                          # 'all' or list of 1-based site indices
+  top_n: 20                           # Keep top-N by dipole (0 = keep all)
+  save_only_top: false                # true → write XYZ only for top-N
+  min_dipole_D: 0.5                   # Pre-filter: discard |mu0| < threshold D
+  symmetry_filter: true               # Remove symmetry-equivalent duplicates
+  max_structures: 500                 # Hard cap on generated structures
+  preserve_planarity: true            # Keep backbone geometry fixed
+  planarity_mode: core_only           # core_only: freeze aromatic backbone atoms
+                                      # strict: freeze ALL heavy backbone atoms
+                                      # (currently both modes behave identically;
+                                      #  strict mode is reserved for future use
+                                      #  with non-aromatic backbones)
+  mm_max_iters: 400                   # MM relaxation iterations (substituents only)
+  n_jobs: null                        # Parallel workers for embedding
+                                      # null → use all CPU cores (recommended)
+                                      # 1    → serial (for debugging)
+  rank_by: dipole                     # 'dipole' | 'gap' | 'none'
+
+  geo_align:                          # Optional geometry alignment after generation
+    enabled: false
+    plane_threshold: 0.01             # Å; planarity detection threshold
+    symmetry_threshold: 0.15
+    no_symmetry: false
+    prefer_axis_atoms: null           # Element symbol for farthest-pair axis, e.g. N
+    axis_indices: null                # Explicit atom pair [i, j] (1-based)
+
+  overwrite: false                    # true → regenerate even if outdir exists
+  dry_run: false                      # true → print actions without writing files
+  verbose: 1                          # 1 basic, 2 detailed
+
+
+# =============================================================================
+# GAUSSIAN 16 WORKFLOW
+# =============================================================================
+
+gaussian:
+  enabled: true                       # false → skip Gaussian workflow entirely
+  workflow_root: wf_gaussian          # Root folder for Gaussian jobs
+  input_dir: structures               # Folder with XYZ input structures
+
+  # --- Executable path ---
+  # Set to the full path if not in $PATH, e.g. /opt/gaussian/g16/g16
+  executable: g16                     # Command or path to Gaussian 16 binary
+
+  # --- Level of theory ---
+  method:    cam-b3lyp
+  basis:     cc-pVTZ
+  mem:       8GB
+  nproc:     null                     # null → inherited from slurm.cpus_per_task
+  route_extra: "SCF=XQC EmpiricalDispersion=GD3"
+  solvent:   null                     # SMD solvent, e.g. Acetonitrile
+
+  # --- Stages ---
+  # Each stage runs as a separate job (per_stage mode) or linked via Link1.
+  # Enable/disable each stage independently.
+  stages:
+    opt:         true                 # Geometry optimisation
+    sp_neutral:  true                 # Single-point (neutral)
+    sp_anion:    true                 # Single-point (anion, EA)
+    sp_cation:   true                 # Single-point (cation, IP)
+    td:          true                 # TD-DFT excited states (transition dipoles)
+
+  td_settings:
+    n_states: 50                      # Number of excited states
+    route_extra: "TD(NStates=50) Density=Current"
+                                      # Density=Current → excited-state dipole (Δμ)
+
+  optimization:
+    opt:      Loose                   # Loose | Tight | VeryTight
+    calcfc:   false
+    symmetry:
+      mode: follow                    # none | follow | pg
+
+  # --- Checkpoint file management ---
+  # The shared .chk file can be large (hundreds of MB per molecule).
+  # Options after all stages for a given molecule are complete:
+  chk_management:
+    keep_chk: false                   # false → delete .chk after fchk is written
+    compress_chk: false               # true → gzip .chk instead of deleting
+                                      # (ignored if keep_chk: true)
+    write_fchk: true                  # true → run formchk to produce .fchk
+                                      # .fchk is always kept (contains all results)
+
+  # --- Spin multiplicities ---
+  mult_neutral: 1
+  mult_anion:   2
+  mult_cation:  2
+
+  # Optional per-structure SLURM overrides (see slurm: block below)
+  slurm_override: {}
+
+
+# =============================================================================
+# OCTOPUS + LayerPCM WORKFLOW
+# =============================================================================
+
+octopus:
+  enabled: true                       # false → skip Octopus workflow entirely
+  workflow_root: wf_octopus           # Root folder for Octopus jobs
+  input_dir: structures               # Folder with XYZ input structures
+
+  # --- Executable path ---
+  # Set to the full path if not in $PATH, e.g. /usr/local/bin/octopus
+  executable: octopus                 # Command or path to Octopus binary
+
+  # --- Ground-state DFT ---
+  gs:
+    spacing_ang:        0.16          # Real-space grid spacing (Å)
+    radius_ang:         5.0           # Simulation sphere radius (Å)
+    extra_states:       100           # Empty KS states for Casida active space
+    xc:                 lda_x+lda_c_pz
+    pseudopotentials:   hgh_lda
+    output_matrix_elements: true      # Writes ks_me_multipoles.{1,2,3}
+
+    layerpcm:
+      enabled: true
+      surface_normal:        [0, 0, 1]
+      distance_from_molecule: 3.30   # Å from molecule centre to substrate surface
+      distance_mode: closest_atom    # closest_atom | ref_point
+      layers:
+        - {thickness_ang: 5.46, eps_para: 16.52, eps_perp: 10.08}  # MoS2
+        - {type: substrate, eps_para: 1.0, eps_perp: 1.0}           # vacuum below
+      include_reflection: false
+      recenter: com                  # com | none  — translate molecule before PCM setup
+
+  # --- Casida (LR-TDDFT) ---
+  casida:
+    theory_level:       lrtddft_casida
+    energy_window_eV:   30.0
+    n_excitations:      100
+    write_transitions:  true          # Writes casida_excitations/NNNNN
+    output_matrix_elements: true      # CRITICAL: must be in Casida inp
+
+  # --- Tilt-angle scan ---
+  tilt:
+    angles_deg: [0, 45, 90]          # LayerPCM runs at these tilt angles
+    interpolate: cubic               # none | linear | cubic
+    phi_deg: 0.0                     # Azimuthal angle (fixed)
+
+  # Optional per-structure SLURM overrides
+  slurm_override: {}
+
+
+# =============================================================================
+# CHI2 SHG MODEL
+# =============================================================================
+# This section is evaluated AFTER DFT calculations are complete.
+# Set enabled: false to skip during the --build-workflow stage.
+# Run manually with: python main.py chi2 run cfg.yml
+
+chi2:
+  enabled: false                      # false → skip chi2 during --build-workflow
+                                      # Run post-hoc with: python main.py chi2 run cfg.yml
+
+  substrate:
+    type: monolayer                   # monolayer | bilayer | from_dft
+    material: MoS2                    # MoS2 | WSe2 | hBN | weak
+    # Legacy aliases still accepted: type: preset + name: MoS2
+    # For type=from_dft: path to substrate KS data
+    # dft_path: /path/to/MoS2_gs/
+
+  dielectric:
+    eps_para: 16.52                   # In-plane ε (from LayerPCM block above)
+    eps_perp: 10.08                   # Out-of-plane ε
+
+  N_s:       0.01                     # Molecular surface density (Å⁻²)
+  omega_eV:  0.0                      # Probe energy (0 = static; 1.55 = 800nm)
+  gamma_eV:  0.05                     # Molecular linewidth (eV)
+
+  use_sos:   true                     # Use full SOS β if Casida data available
+  f_thresh:  0.001                    # Min oscillator strength for SOS states
+
+  chi2_int:
+    enabled: false                    # Interface/CT term (off by default)
+    source: anderson_model            # anderson_model | manual
+    E_CT_eV:   null
+    S_overlap: null
+
+  tilt_scan:
+    angles_deg: [0,10,20,30,40,50,60,70,80,90]
+    phi_deg: 0.0
+
+  save_database: true
+  db_path: screening.ndjson
+  outdir:   chi2_results
+
+
+# =============================================================================
+# SLURM SETTINGS  (shared defaults, overridable per-code above)
+# =============================================================================
+
+slurm:
+  account:         my_account         # HPC account / project name
+  partition:       standard
+  time:            0-06:00:00         # Wall-clock limit  (d-hh:mm:ss)
+  nodes:           1
+  ntasks_per_node: 1
+  cpus_per_task:   48
+  mem_per_cpu:     null               # Optional, e.g. 2G
+  stdout:          "slurm.out%j"
+  stderr:          "slurm.err%j"
+  launch_cmd:      srun               # Parallel launcher (srun | mpirun | "")
+  max_parallel:    10                 # Max simultaneous job submissions
+  env_lines: |
+    ulimit -f unlimited
+    # module load gaussian/g16
+    # module load octopus/14

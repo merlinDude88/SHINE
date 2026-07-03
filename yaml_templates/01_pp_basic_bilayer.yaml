@@ -1,0 +1,47 @@
+# Template 1 (basic): quick chi2 post-processing with preset bilayer substrate.
+# Complexity: low.
+
+gaussian:
+  enabled: false
+  workflow_root: /path/to/gaussian_wf
+
+octopus:
+  enabled: true
+  workflow_root: /path/to/octopus_wf/rotX
+  # static_dir/casida_dir only needed when use_sos=true
+
+chi2:
+  outdir: /path/to/output/chi2_basic
+
+  substrate:
+    type: bilayer                 # monolayer | bilayer | multilayer | from_dft
+    material: MoS2
+    material2: MoS2
+    twist_zero_reference: auto    # auto -> homo stacks use i-symmetric reference at twist=0
+    isymmetric_shift_deg: 60.0
+    twist_range: [0, 60, 10]
+
+  dielectric:
+    eps_para: 16.52
+    eps_perp: 10.08
+
+  N_s: 0.01
+  omega_eV: 2.0
+  gamma_eV: 0.05
+  gamma_CT_eV: 0.10
+
+  use_sos: false
+  channels: [pp, ps, sp, ss, pz, sz, zp, zs]
+  twist_channel: [pp]
+  n_phi: 360
+
+  normalise_polar: false          # default recommended: unnormalized intensities
+  theta_scan_plot: true
+  theta_scan_phis_deg: [0, 45, 90]
+  theta_scan_range_deg: [0, 90]   # 0=flat, 90=vertical
+  theta_scan_points: 19
+
+  jobs: 1
+  progress: true
+  verbosity_output: 1
+  save_database: false

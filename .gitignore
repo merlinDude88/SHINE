@@ -1,0 +1,14 @@
+# --- build / caches ---
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.DS_Store
+__MACOSX/
+*.ndjson
+# --- kept out of the code repository (unpublished or third-party material) ---
+docs/paper_draft/
+docs/reports_slides/
+examples/*/LayerPCM_refs/
