@@ -95,7 +95,7 @@ def ensure_structures(cfg, outver=1):
         n_jobs = gen.get("n_jobs")
 
         cmd = [
-            sys.executable, str(GENERATION / "enumerate.py"),
+            sys.executable, "-m", "shine.generation.enumerate",
             str(parent),
             "--outdir", str(structures_dir),
             "--species", *[str(x) for x in gen.get("substituents",
@@ -108,9 +108,22 @@ def ensure_structures(cfg, outver=1):
         ]
         if gen.get("save_only_top", cfg.get("preprocessing", {}).get("save_only_top", False)):
             cmd.append("--save-only-top")
-        min_dip = gen.get("min_dipole_D")
+        min_dip = gen.get("min_dipole_D", cfg.get("preprocessing", {}).get("min_dipole_D"))
         if min_dip is not None:
             cmd += ["--min-dipole-D", str(min_dip)]
+        sites = gen.get("sites", cfg.get("preprocessing", {}).get("sites"))
+        if sites not in (None, "all"):
+            cmd += ["--sites", *[str(s) for s in sites]]
+        if gen.get("symmetry_filter", cfg.get("preprocessing", {}).get("symmetry_filter", False)):
+            cmd.append("--symmetry-filter")
+            sym_tol = gen.get("symmetry_tol",
+                       cfg.get("preprocessing", {}).get("symmetry_tol"))
+            if sym_tol is not None:
+                cmd += ["--symmetry-tol", str(sym_tol)]
+        max_structures = gen.get("max_structures",
+                          cfg.get("preprocessing", {}).get("max_structures"))
+        if max_structures is not None:
+            cmd += ["--max-structures", str(max_structures)]
         if gen.get("preserve_planarity", cfg.get("preprocessing", {}).get("preserve_planarity", False)):
             cmd += ["--preserve-planarity"]
             cmd += ["--planarity-mode",

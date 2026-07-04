@@ -7,6 +7,8 @@ import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, rdMolAlign
 
+from .symmetry import has_inversion_center
+
 # Optional: OpenBabel-free XYZ/PDB loading when obabel is unavailable
 try:
     from rdkit.Chem import rdmolfiles as _rdmolfiles
@@ -1260,22 +1262,44 @@ def fix_intrafragment_nh2_overlaps(mol, **kwargs):
 def export_dipoles_and_maybe_prune(args):
     """Write dipoles.csv, print top-N summary, and optionally prune XYZ files.
 
-    top_n > 0:  always prune — keep only the top-N structures by |mu0|
-                regardless of save_only_top.  This is the intuitive behaviour:
-                top_n: 10 means "keep only the 10 highest-dipole structures".
-    top_n == 0: keep all structures; still write dipoles.csv and ranking.txt.
+    min_dipole_D:  applied first, independently of top_n. Structures with
+                   |mu0| below this threshold are deleted and excluded from
+                   dipoles.csv / ranking.txt entirely.
+    top_n > 0:  always prune — keep only the top-N (of the surviving,
+                threshold-passing) structures by |mu0|, regardless of
+                save_only_top. This is the intuitive behaviour: top_n: 10
+                means "keep only the 10 highest-dipole structures".
+    top_n == 0: keep all (threshold-passing) structures; still write
+                dipoles.csv and ranking.txt.
     """
     if not DIP_ROWS:
         return
     out_csv = os.path.join(args.outdir, "dipoles.csv")
     rows_all = sorted(DIP_ROWS, key=lambda r: float(r[1]), reverse=True)
+
+    min_dip = getattr(args, "min_dipole_D", None)
+    if min_dip is not None:
+        keep_rows, below_rows = [], []
+        for row in rows_all:
+            (below_rows if float(row[1]) < min_dip else keep_rows).append(row)
+        rows_all = keep_rows
+        removed = 0
+        for p, *_ in below_rows:
+            try:
+                os.remove(p)
+                removed += 1
+            except Exception:
+                pass
+        if removed:
+            print(f"[dipole] removed {removed} structures with |mu| < {min_dip} D")
+
     with open(out_csv, "w") as f:
         f.write("rank,path,mu_D,mu_x_D,mu_y_D,mu_z_D\n")
         for rank, row in enumerate(rows_all, 1):
             f.write(",".join([str(rank), str(row[0]),
                               f"{row[1]:.6f}", f"{row[2]:.6f}",
                               f"{row[3]:.6f}", f"{row[4]:.6f}"]) + "\n")
-    print(f"[dipole] wrote {len(DIP_ROWS)} entries to: {out_csv}")
+    print(f"[dipole] wrote {len(rows_all)} entries to: {out_csv}")
 
     top_n = int(getattr(args, "top_n", 0) or 0)
     n = min(top_n, len(rows_all)) if top_n > 0 else len(rows_all)
@@ -1339,6 +1363,18 @@ def main():
         help="Hard cap on total generated structures (safety limit).")
     ap.add_argument("--min-dipole-D", type=float, default=None,
         help="Discard structures with |mu| below this value (Debye).")
+    ap.add_argument("--sites", nargs="+", default=None,
+        help="Restrict substitution to specific 1-based site indices "
+             "(as ordered by site detection), e.g. --sites 3 7 11. "
+             "Default: all detected aromatic C-H sites.")
+    ap.add_argument("--symmetry-filter", action="store_true",
+        help="Discard structures whose final 3D geometry has an inversion "
+             "center (point groups Ci, C2h, S2n, D_nd, D_nh, ...): such "
+             "structures have a vanishing first hyperpolarizability by "
+             "symmetry and are not useful SHG screening candidates.")
+    ap.add_argument("--symmetry-tol", type=float, default=0.2,
+        help="Tolerance (Angstrom) for the inversion-center test used by "
+             "--symmetry-filter (default: 0.2).")
     ap.add_argument("--n-jobs", type=int, default=None,
         help="Parallel workers for embedding (default: all CPU cores).")
     ap.add_argument("--mm-max-iters", type=int, default=400,
@@ -1358,6 +1394,19 @@ def main():
     sites = find_aromatic_CH_sites(base)
     if not sites:
         sys.exit("No aromatic C–H sites found.")
+
+    if getattr(args, "sites", None):
+        n_detected = len(sites)
+        try:
+            requested = [int(s) for s in args.sites]
+        except ValueError:
+            sys.exit(f"--sites must be 1-based integer indices, got: {args.sites}")
+        bad = [s for s in requested if s < 1 or s > n_detected]
+        if bad:
+            sys.exit(f"--sites index out of range (1..{n_detected} detected): {bad}")
+        sites = [sites[s - 1] for s in requested]
+        if verb >= 1:
+            print(f"[sites] restricted to {len(sites)}/{n_detected} detected sites: {requested}")
 
     stem = args.basename or os.path.splitext(os.path.basename(args.input))[0]
     uniques = {}  # key -> (mol, k, sites, labels)
@@ -1435,7 +1484,8 @@ def main():
         (pickle.dumps(m), k, site_combo, labels,
          stem, args.outdir,
          ref_pose_pkl, base_noH_pkl, ref_heavy,
-         args.preserve_planarity, args.mm_max_iters)
+         args.preserve_planarity, args.mm_max_iters,
+         args.symmetry_filter, args.symmetry_tol)
         for (m, k, site_combo, labels) in iterable
     ]
 
@@ -1600,7 +1650,8 @@ def _embed_worker(args_tuple):
     import os
     (m_pkl, k, site_combo, labels, stem, outdir,
      ref_pose_pkl, base_noH_pkl, ref_heavy,
-     preserve_planarity, mm_max_iters) = args_tuple
+     preserve_planarity, mm_max_iters,
+     symmetry_filter, symmetry_tol) = args_tuple
 
     try:
         from rdkit.Chem import RWMol
@@ -1689,6 +1740,20 @@ def _embed_worker(args_tuple):
         m3 = fix_intrafragment_nh2_overlaps(m3)
         m3 = fix_xh_bond_lengths(m3)
         m3 = fix_short_bonds(m3)
+
+        if symmetry_filter:
+            _conf = m3.GetConformer()
+            _coords = np.array([[_conf.GetAtomPosition(i).x,
+                                  _conf.GetAtomPosition(i).y,
+                                  _conf.GetAtomPosition(i).z]
+                                 for i in range(m3.GetNumAtoms())])
+            _elems = np.array([a.GetSymbol() for a in m3.GetAtoms()])
+            if has_inversion_center(_coords, _elems, tol=symmetry_tol):
+                # Centrosymmetric geometry: the first hyperpolarizability
+                # vanishes identically by symmetry (Ci, C2h, S2n, D_nd, D_nh,
+                # ...), so this candidate is not a useful SHG screening
+                # target and is discarded rather than embedded/kept.
+                return None
 
         fn = (f"{stem}_k{k}_sites-{'-'.join(map(str, site_combo))}"
               f"_labels-{'-'.join(labels)}.xyz")

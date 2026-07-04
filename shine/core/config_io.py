@@ -249,7 +249,10 @@ generation:
   top_n: 20                         # Keep top-N by dipole (0 = keep all)
   save_only_top: false              # true -> write XYZ only for top-N
   min_dipole_D: 0.5                 # Discard |mu0| < threshold (Debye)
-  symmetry_filter: true             # Remove symmetry-equivalent duplicates
+  symmetry_filter: true             # Discard structures whose 3D geometry has an
+                                     # inversion center (beta=0 by symmetry); see
+                                     # symmetry_tol below for the detection tolerance
+  symmetry_tol: 0.2                 # Angstrom tolerance for the inversion-center test
   max_structures: 500               # Hard cap on generated structures
   preserve_planarity: true          # Freeze backbone, relax substituents only
   planarity_mode: core_only         # core_only: freeze aromatic C atoms
@@ -258,7 +261,10 @@ generation:
                                      #  for non-aromatic backbones)
   mm_max_iters: 400                 # MM relaxation iterations (MMFF94/UFF)
   n_jobs: null                      # Parallel workers: null=all cores, 1=serial
-  rank_by: dipole                   # dipole | gap | none
+  rank_by: dipole                   # dipole (only supported mode currently;
+                                     # gap-based ranking is not available since the
+                                     # gap is a post-DFT quantity, not known at
+                                     # generation time)
 
   geo_align:                        # Optional alignment after generation
     enabled: false                  # true -> align each XYZ to canonical frame

@@ -36,7 +36,13 @@ def ensure_pymatgen():
             print(f"Warning: could not install/import pymatgen ({e}). Falling back to internal detector.")
             PMG_OK = False
 
-ensure_pymatgen()
+# NOTE: ensure_pymatgen() is intentionally NOT called at import time. It is
+# only needed by main() (the `shine util symdet` CLI), which calls it lazily
+# right before deciding whether to use pymatgen or the internal fallback
+# detector. has_inversion_center() and fallback_pointgroup() are pure-numpy
+# and never need pymatgen, so merely importing this module (e.g. to reuse
+# has_inversion_center() as a lightweight symmetry pre-filter elsewhere)
+# must not trigger a network call / pip-install attempt as a side effect.
 
 
 # -----------------------------
@@ -142,19 +148,41 @@ def safe_read_xyz(path):
 # -----------------------------
 # Fallback symmetry detector
 # -----------------------------
-def fallback_pointgroup(coords, elems, tol=0.2):
-    coords = np.asarray(coords, float)
-    com = center_of_mass(coords)
-    X = coords - com
+def has_inversion_center(coords, elems, tol=0.2, com=None):
+    """Test whether a structure has an inversion center at its center of mass
+    (unweighted geometric centroid convention, consistent with the rest of
+    this module).
 
-    # inversion
-    inv_ok = True
+    For every atom at position r (relative to the center), there must be an
+    atom of the *same element* at position -r within `tol` Angstrom.
+
+    Returns True/False. This is the same test used internally by
+    `fallback_pointgroup` to decide the "i" (inversion) part of a point-group
+    label such as Ci, C2h, S2n, D_nd, D_nh; it is exposed standalone here so
+    it can be reused as a cheap centrosymmetry pre-filter elsewhere (e.g. to
+    discard candidate structures whose first hyperpolarizability vanishes by
+    symmetry, without needing the full point-group classification).
+    """
+    coords = np.asarray(coords, float)
+    elems = np.asarray(elems)
+    if com is None:
+        com = center_of_mass(coords)
+    X = coords - com
     for e, r in zip(elems, X):
         mask = (elems == e)
         d = np.linalg.norm(X[mask] + r, axis=1)
         if d.size == 0 or np.min(d) > tol:
-            inv_ok = False
-            break
+            return False
+    return True
+
+
+def fallback_pointgroup(coords, elems, tol=0.2):
+    coords = np.asarray(coords, float)
+    elems = np.asarray(elems)
+    com = center_of_mass(coords)
+    X = coords - com
+
+    inv_ok = has_inversion_center(coords, elems, tol=tol, com=com)
 
     # trial axes
     trial = [normalize(v) for v in
@@ -258,6 +286,8 @@ def main():
     ap.add_argument("--tol", type=float, default=0.20, help="Tolerance (Å) for symmetry equivalence")
     ap.add_argument("--print-ops", action="store_true", help="Print detected symmetry operation angles/axes")
     args = ap.parse_args()
+
+    ensure_pymatgen()
 
     # Read atoms safely
     elems, coords = safe_read_xyz(args.xyz)

@@ -77,6 +77,29 @@ tests/                  Automated pytest suite
 docs/                   Manual (LaTeX) and legacy documentation
 ```
 
+## Generation and screening filters
+
+`generation.enumerate` (invoked automatically by `shine --build-wf`) supports
+several filters, all controllable from the `generation:` block of a workflow
+YAML config:
+
+- `sites: [3, 7, 11]` — restrict substitution to specific 1-based site
+  indices (as ordered by site detection); default `all` uses every detected
+  aromatic C-H site.
+- `min_dipole_D: 0.5` — discard structures with permanent dipole magnitude
+  below this threshold (Debye).
+- `symmetry_filter: true` (+ `symmetry_tol: 0.2`) — discard structures whose
+  final 3D geometry has an inversion center (point groups Ci, C2h, S2n,
+  D_nd, D_nh, ...): the first hyperpolarizability vanishes identically by
+  symmetry for these, so they are not useful SHG screening candidates.
+- `max_structures: 500` — hard cap on the number of candidates generated.
+- `top_n` / `save_only_top` — keep only the top-N structures by dipole
+  magnitude.
+
+These can also be passed directly to `python -m shine.generation.enumerate`
+via `--sites`, `--min-dipole-D`, `--symmetry-filter`, `--symmetry-tol`, and
+`--max-structures`.
+
 ## Configuration templates
 
 Workflow templates:
