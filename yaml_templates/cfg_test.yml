@@ -1,14 +1,14 @@
 # =============================================================================
-# workflow_pkg  —  Integrated DFT Screening Configuration
+# shine  —  Integrated DFT Screening Configuration
 # =============================================================================
 # Project A8|Cocchi (NOA CRC) — WP1: Screening of functionalized rylene dyes
 #
 # Commands:
-#   python main.py --init-config cfg.yml    # write annotated template
-#   python main.py --build-workflow cfg.yml # generate all DFT workflow folders
-#   python main.py octopus pp   cfg.yml     # post-process Octopus output
-#   python main.py gaussian pp  cfg.yml     # post-process Gaussian output
-#   python main.py chi2 run     cfg.yml     # evaluate chi2 SHG model
+#   shine --wf-cfg cfg.yml    # write annotated template
+#   shine --build-wf cfg.yml # generate all DFT workflow folders
+#   shine octopus pp   cfg.yml     # post-process Octopus output
+#   shine gaussian pp  cfg.yml     # post-process Gaussian output
+#   shine chi2 run     cfg.yml     # evaluate chi2 SHG model
 # =============================================================================
 
 shared:
@@ -19,7 +19,7 @@ shared:
 
 
 # =============================================================================
-# STRUCTURE GENERATION  (pre_gen.py)
+# STRUCTURE GENERATION  (shine.generation.enumerate)
 # =============================================================================
 # Enumerate symmetry-inequivalent substituted derivatives of the parent
 # molecule, embed 3D coordinates, rank by permanent dipole moment.
@@ -178,12 +178,12 @@ octopus:
 # CHI2 SHG MODEL
 # =============================================================================
 # This section is evaluated AFTER DFT calculations are complete.
-# Set enabled: false to skip during the --build-workflow stage.
-# Run manually with: python main.py chi2 run cfg.yml
+# Set enabled: false to skip during the --build-wf stage.
+# Run manually with: shine chi2 run cfg.yml
 
 chi2:
-  enabled: false                      # false → skip chi2 during --build-workflow
-                                      # Run post-hoc with: python main.py chi2 run cfg.yml
+  enabled: false                      # false → skip chi2 during --build-wf
+                                      # Run post-hoc with: shine chi2 run cfg.yml
 
   substrate:
     type: monolayer                   # monolayer | bilayer | from_dft

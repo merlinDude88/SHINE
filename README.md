@@ -1,6 +1,6 @@
 # shine
 
-**shine** (SHG Interface screening ENgine) is a Python package for
+**shine** (**SHG Hybrid Interface screeNing Engine**) is a Python package for
 high-throughput screening of hybrid organic/2D-material interfaces for
 second-harmonic generation (SHG). It automates the full pipeline from
 combinatorial generation of functionalized molecular adsorbates, through
@@ -76,6 +76,32 @@ examples/                Example DFT runs and reference structures
 tests/                  Automated pytest suite
 docs/                   Manual (LaTeX) and legacy documentation
 ```
+
+## Workflow organization
+
+SHINE separates the repository/package code from the workflow folders it
+generates for calculations:
+
+```text
+cfg.yml                 Workflow-build config: generation + Gaussian/Octopus setup
+pp.yml                  Post-processing config: descriptor loading + chi2 model
+structures/             Generated or copied parent/substituted XYZ structures
+wf_gaussian/            Gaussian workflow root, if gaussian.enabled=true
+|-- workflow_config.yaml
+|-- submit_array.sh
+`-- <molecule>/stage_*/  Gaussian input, logs, and checkpoint files
+wf_octopus/             Octopus/LayerPCM workflow root, if octopus.enabled=true
+|-- cfg_.yml
+|-- run_array.slurm
+`-- <molecule>/tilt_*/  Octopus input, static, casida, and output files
+chi2_results/           chi2_summary.csv, seed database output, and plots/
+```
+
+The package code lives under `shine/`; generated workflows should live in
+user-selected working directories such as `wf_gaussian/`, `wf_octopus/`, and
+`chi2_results/`. The `examples/` directory contains reference inputs and small
+completed workflow snippets for testing and documentation, not files imported
+by the installed package at runtime.
 
 ## Generation and screening filters
 
@@ -155,7 +181,9 @@ External codes are needed only for the corresponding workflow stage:
 ## Documentation
 
 The full theoretical background (the $\chi^{(2)}_{\rm eff}$ model, descriptor
-definitions, and validation suite) is in `docs/Manual_v2_5.tex`.
+definitions, and validation suite) is in `docs/Manual_v2_5.tex`. The README is
+the authoritative quick reference for the current SHINE v3 package layout and
+console commands.
 
 ## License
 

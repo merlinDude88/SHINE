@@ -1,20 +1,20 @@
 # =============================================================================
-# workflow_pkg — Integrated DFT Screening Configuration
+# shine — Integrated DFT Screening Configuration
 # =============================================================================
-# Generated with: python main.py --init-config cfg.yml
-# Full annotated template: python main.py --init-config cfg.yml -v 2
+# Generated with: shine --wf-cfg cfg.yml
+# Full annotated template: shine --wf-cfg cfg.yml -W 2
 #
 # Typical usage:
-#   1. python main.py --build-workflow cfg.yml   # generate DFT input folders
+#   1. shine --build-wf cfg.yml   # generate DFT input folders
 #   2. Submit jobs from wf_gaussian/ and/or wf_octopus/ to your cluster
-#   3. python main.py octopus pp  cfg.yml        # post-process Octopus output
-#   4. python main.py chi2 run    cfg.yml        # evaluate chi2 SHG model
-#   python status.py --root . --watch 10         # monitor all job states
+#   3. shine octopus pp  cfg.yml        # post-process Octopus output
+#   4. shine chi2 run    cfg.yml        # evaluate chi2 SHG model
+#   shine-status --watch 10         # monitor all job states
 # =============================================================================
 
 
 # =============================================================================
-# STRUCTURE GENERATION  (pre_gen.py)
+# STRUCTURE GENERATION  (shine.generation.enumerate)
 # Enumerates substituted derivatives of a parent molecule, embeds 3D
 # coordinates with planarity preservation, and ranks by permanent dipole.
 # Set enabled: false to use an existing structures_dir directly.
@@ -113,8 +113,8 @@ octopus:
 
 # =============================================================================
 # CHI2 SHG MODEL
-# Run AFTER DFT jobs complete: python main.py chi2 run cfg.yml
-# Set enabled: false to skip during --build-workflow.
+# Run AFTER DFT jobs complete: shine chi2 run cfg.yml
+# Set enabled: false to skip during --build-wf.
 # =============================================================================
 
 chi2:

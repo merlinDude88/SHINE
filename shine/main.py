@@ -33,7 +33,7 @@ def _build_parser():
                     help=("Read the YAML config at CFG and create all DFT workflow "
                           "folders (Gaussian and/or Octopus) under the paths defined "
                           "in gaussian.workflow_root / octopus.workflow_root. "
-                          "Runs pre_gen.py if generation.enabled=true."))
+                          "Runs shine.generation.enumerate if generation.enabled=true."))
     ap.add_argument("--build-workflow", dest="build_workflow", metavar="CFG",
                     help=argparse.SUPPRESS)
     ap.add_argument("-W", "--workflow-verbose",
@@ -43,7 +43,7 @@ def _build_parser():
                           "(default: build.verbosity_output in YAML, else 1)."))
     ap.add_argument("--pp", metavar="FILE",
                     help=("YAML post-processing config file to run "
-                          "(equivalent to: main.py chi2 run FILE)."))
+                          "(equivalent to: shine chi2 run FILE)."))
     ap.add_argument("-j", "--jobs", type=int, default=None,
                     help=("Parallel workers for chi2 post-processing "
                           "(overrides chi2.jobs in YAML)."))

@@ -13,15 +13,15 @@ BASIC_TEMPLATE = """\
 # =============================================================================
 # shine — Integrated DFT Screening Configuration
 # =============================================================================
-# Generated with: python main.py --wf-cfg cfg.yml
-# Full annotated template: python main.py --wf-cfg cfg.yml -W 2
+# Generated with: shine --wf-cfg cfg.yml
+# Full annotated template: shine --wf-cfg cfg.yml -W 2
 #
 # Typical usage:
-#   1. python main.py --build-wf cfg.yml         # generate DFT input folders
+#   1. shine --build-wf cfg.yml         # generate DFT input folders
 #   2. Submit jobs from wf_gaussian/ and/or wf_octopus/ to your cluster
-#   3. python main.py octopus pp  cfg.yml        # post-process Octopus output
-#   4. python main.py chi2 run    cfg.yml        # evaluate chi2 SHG model
-#   python status.py --root . --watch 10         # monitor all job states
+#   3. shine octopus pp  cfg.yml        # post-process Octopus output
+#   4. shine chi2 run    cfg.yml        # evaluate chi2 SHG model
+#   shine-status --watch 10         # monitor all job states
 # =============================================================================
 
 
@@ -37,7 +37,7 @@ build:
 
 
 # =============================================================================
-# STRUCTURE GENERATION  (pre_gen.py)
+# STRUCTURE GENERATION  (shine.generation.enumerate)
 # Enumerates substituted derivatives of a parent molecule, embeds 3D
 # coordinates with planarity preservation, and ranks by permanent dipole.
 # Set enabled: false to use an existing structures_dir directly.
@@ -147,7 +147,7 @@ octopus:
 
 # =============================================================================
 # CHI2 SHG MODEL
-# Run AFTER DFT jobs complete: python main.py chi2 run cfg.yml
+# Run AFTER DFT jobs complete: shine chi2 run cfg.yml
 # Set enabled: false to skip during --build-wf.
 # =============================================================================
 
@@ -206,11 +206,11 @@ FULL_TEMPLATE = """\
 # Project A8|Cocchi (NOA CRC) — WP1: Screening of functionalized rylene dyes
 #
 # Commands:
-#   python main.py --build-wf cfg.yml          # generate DFT input folders
-#   python main.py gaussian  pp   cfg.yml      # post-process Gaussian output
-#   python main.py octopus   pp   cfg.yml      # post-process Octopus output
-#   python main.py chi2 run       cfg.yml      # run chi2 SHG model
-#   python status.py --root . --watch 10       # monitor all job states
+#   shine --build-wf cfg.yml          # generate DFT input folders
+#   shine gaussian  pp   cfg.yml      # post-process Gaussian output
+#   shine octopus   pp   cfg.yml      # post-process Octopus output
+#   shine chi2 run       cfg.yml      # run chi2 SHG model
+#   shine-status --watch 10       # monitor all job states
 # =============================================================================
 
 
@@ -226,7 +226,7 @@ build:
 
 
 # =============================================================================
-# STRUCTURE GENERATION  (pre_gen.py)
+# STRUCTURE GENERATION  (shine.generation.enumerate)
 # =============================================================================
 # Enumerates symmetry-inequivalent substituted derivatives of the parent
 # molecule, embeds 3D coordinates (ETKDGv3 + planarity preservation + MM),
@@ -484,7 +484,7 @@ slurm:
 PP_TEMPLATE_BASIC = """\
 # =============================================================================
 # shine — chi2 post-processing config (basic)
-# Generated with: python main.py --pp-cfg chi2_pp.yml -V 1
+# Generated with: shine --pp-cfg chi2_pp.yml -V 1
 # =============================================================================
 
 gaussian:
@@ -581,7 +581,7 @@ chi2:
 PP_TEMPLATE_INTERMEDIATE = """\
 # =============================================================================
 # shine — chi2 post-processing config (intermediate)
-# Generated with: python main.py --pp-cfg chi2_pp.yml -V 2
+# Generated with: shine --pp-cfg chi2_pp.yml -V 2
 # =============================================================================
 
 gaussian:
@@ -702,7 +702,7 @@ chi2:
 PP_TEMPLATE_ADVANCED = """\
 # =============================================================================
 # shine — chi2 post-processing config (advanced)
-# Generated with: python main.py --pp-cfg chi2_pp.yml -V 3
+# Generated with: shine --pp-cfg chi2_pp.yml -V 3
 # =============================================================================
 # Use this template for full SHG analyses with substrate-model variants.
 

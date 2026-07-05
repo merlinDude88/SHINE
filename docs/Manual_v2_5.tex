@@ -21,7 +21,7 @@
   keepspaces=true, showstringspaces=false, language=bash,
 }
 
-\newcommand{\pkg}{\texttt{workflow\_pkg}}
+\newcommand{\pkg}{\texttt{shine}}
 \newcommand{\file}[1]{\texttt{#1}}
 \newcommand{\cmd}[1]{\texttt{#1}}
 \newcommand{\chihyb}{\chi^{(2)}{}_{\mathrm{eff}}}
@@ -37,20 +37,29 @@
 \newcommand{\Fdip}{F_{\mathrm{dip}}}
 
 \title{\textbf{\pkg}\\[6pt]\large
+  SHG Hybrid Interface screeNing Engine\\[4pt]
   Automated DFT Screening Workflow and Predictive $\chi^{(2)}$ SHG Model\\
   for Mixed-Dimensional Heterostructures\\[4pt]\normalsize
   \textit{Aligned with Project A8$|$Cocchi (NOA Collaborative Research Centre)}\\[4pt]
-  User Manual --- v2.4}
+  User Manual --- v3.0}
 \author{}\date{\today}
 
 \begin{document}
-\maketitle\tableofcontents\clearpage
+\maketitle
+\begin{mdframed}[backgroundcolor=noabg,linewidth=0pt]
+\noindent\textbf{Documentation status.}
+This manual is primarily the theoretical and methodological reference for
+\pkg{}.  The README is the authoritative quick reference for the current
+SHINE v3 package layout, installation commands, and console-script usage.
+\end{mdframed}
+\tableofcontents\clearpage
 
 \section{Scientific context and project alignment}
 \label{sec:context}
 %% =========================================================================
 
-\pkg{} implements the computational workflow of \textbf{Work Package 1} of
+\pkg{} (\textbf{SHG Hybrid Interface screeNing Engine}) implements the
+computational workflow of \textbf{Work Package 1} of
 Project A8$|$Cocchi within the NOA Collaborative Research Centre
 (\textit{Computational design of mixed-dimensional heterostructures for
 mid-gap state engineering and enhanced second-order optical nonlinearities}).
@@ -825,8 +834,8 @@ $\chi^{(2)}{}_{\mathrm{int}}$ (CT term) & \texttt{chi2\_int\_tensor} &
 
 \begin{enumerate}[itemsep=4pt]
   \item \textbf{Molecular generation and screening.}
-        \cmd{python main.py --build-wf cfg.yml} calls
-        \file{pre\_gen.py} to enumerate substituted structures,
+        \cmd{shine --build-wf cfg.yml} calls
+        \file{shine.generation.enumerate} to enumerate substituted structures,
         applies dipole/symmetry filters, and writes DFT input folders.
 
   \item \textbf{DFT/TDDFT calculations.}
@@ -837,15 +846,15 @@ $\chi^{(2)}{}_{\mathrm{int}}$ (CT term) & \texttt{chi2\_int\_tensor} &
         $\Omega_I$, $\mu_{ge}^{x,y,z}$, $F_{ia}^{(I)}$.
 
   \item \textbf{Post-processing.}
-        \cmd{python main.py octopus pp cfg.yml} runs \file{oct\_wfpp.py}:
+        \cmd{shine octopus pp cfg.yml} runs the Octopus post-processor:
         reads \texttt{info} (eigenvalues, GS dipole), \texttt{casida}
         (excitation spectrum), \texttt{casida\_excitations/}
         (Casida eigenvectors), \texttt{ks\_me\_multipoles.\{1,2,3\}}
         (signed dipole matrix elements), and writes descriptor CSV.
 
   \item \textbf{$\chi^{(2)}$ model.}
-        \cmd{python main.py chi2 run cfg.yml} calls
-        \texttt{chi2.chi2\_model.run()}, which:
+        \cmd{shine chi2 run cfg.yml} calls
+        \texttt{shine.chi2.chi2\_model.run()}, which:
         (a)~loads the descriptor CSV,
         (b)~builds $\beta^{\mathrm{mol}}$ via \texttt{beta\_sos\_casida()},
         (c)~evaluates Eq.~\eqref{eq:chi2eff} for every
@@ -853,7 +862,7 @@ $\chi^{(2)}{}_{\mathrm{int}}$ (CT term) & \texttt{chi2\_int\_tensor} &
         (d)~writes SHG intensities and enhancement factors to JSON.
 
   \item \textbf{Plots.}
-        \cmd{python main.py chi2 plot cfg.yml} generates polar azimuthal
+        \cmd{shine chi2 plot cfg.yml} generates polar azimuthal
         scans, tilt-angle scans, violin distributions, and (if applicable)
         twist-angle scans for bilayer substrates.
 \end{enumerate}
@@ -886,9 +895,9 @@ python pre.py perylene.xyz --outdir structures --species F \
 In the current package, the same stage is controlled by the
 \texttt{generation:} block of the YAML configuration and launched through:
 \begin{lstlisting}
-python main.py --build-wf cfg.yml
+shine --build-wf cfg.yml
 \end{lstlisting}
-Internally, this calls \file{vendor/pre\_gen.py}.
+Internally, this calls \file{shine.generation.enumerate}.
 
 \subsubsection{Gaussian workflow generation and monitoring}
 
@@ -908,10 +917,11 @@ python prep_gaussian_workflow.py --inp structures/ \
 \end{lstlisting}
 In \pkg{}, this is produced from the \texttt{gaussian:} YAML block by:
 \begin{lstlisting}
-python main.py --build-wf cfg.yml
+shine --build-wf cfg.yml
 \end{lstlisting}
 with \texttt{gaussian.enabled: true}.  The generated workflow contains
-\file{submit\_all.sh}, array helpers and \file{status.py}.  A typical
+\file{submit\_array.sh}, array helpers and monitor-compatible workflow
+roots.  A typical
 completed status report from the production slides was:
 \begin{lstlisting}
 [######################] 100%
@@ -931,8 +941,8 @@ python gaussian_pp.py --root wf_gaussian/ --parallel 16
 \end{lstlisting}
 The current package entry point is:
 \begin{lstlisting}
-python main.py gaussian pp cfg.yml
-python main.py gaussian plot cfg.yml
+shine gaussian pp cfg.yml
+shine gaussian plot cfg.yml
 \end{lstlisting}
 The descriptor table contains the point group, SHG-allowed symmetry flag,
 substituent counts, dipole vector $(\mu_x,\mu_y,\mu_z)$, total dipole,
@@ -947,26 +957,26 @@ resonance at $\omega$ or $2\omega$.
 \textbf{Historical WP1 script} & \textbf{Current package interface} \\
 \midrule
 \file{pre.py} &
-  \cmd{python main.py --build-wf cfg.yml}
+  \cmd{shine --build-wf cfg.yml}
   with \texttt{generation.enabled: true} \\
 \file{prep\_gaussian\_workflow.py} &
-  \cmd{python main.py --build-wf cfg.yml}
+  \cmd{shine --build-wf cfg.yml}
   with \texttt{gaussian.enabled: true} \\
 \file{status.py} in generated run folder &
-  unchanged generated monitor for Gaussian/Octopus workflow roots \\
+  \cmd{shine-status} monitor for Gaussian/Octopus workflow roots \\
 \file{gaussian\_pp.py} &
-  \cmd{python main.py gaussian pp cfg.yml} \\
+  \cmd{shine gaussian pp cfg.yml} \\
 \file{plot\_data.py} / standalone plotting &
-  \cmd{python main.py gaussian plot cfg.yml} and
-  \cmd{python main.py chi2 plot pp.yml} \\
+  \cmd{shine gaussian plot cfg.yml} and
+  \cmd{shine chi2 plot pp.yml} \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 This historical run is the practical origin of the current package design:
 the separate preprocessing, workflow-generation and post-processing scripts
-were consolidated under \file{main.py}, while the generated SLURM workflow
-folders remain transparent and restartable.
+were consolidated under the \cmd{shine} console command, while the generated
+SLURM workflow folders remain transparent and restartable.
 
 \subsection{Bilayer substrate and twist-angle scan}
 
@@ -978,7 +988,7 @@ is modelled by \texttt{chi2.substrate.BilayerChi2}:
 At $\Delta\phi=0^\circ$ the two layers interfere constructively;
 at $\Delta\phi=60^\circ$ they cancel.  Run a twist scan with:
 \begin{lstlisting}
-python main.py chi2 run cfg.yml --twist-range 0 60 5   # 0 to 60 deg, step 5
+shine chi2 run cfg.yml --twist-range 0 60 5   # 0 to 60 deg, step 5
 \end{lstlisting}
 
 \subsection{How each molecular parameter affects SHG}
@@ -1021,7 +1031,7 @@ $N_s$ &
 %% =========================================================================
 
 This section describes the high-throughput molecular generation and
-pre-screening stage (\file{vendor/pre\_gen.py}), which corresponds to
+pre-screening stage (\file{shine.generation.enumerate}), which corresponds to
 the first computational step of WP1.
 
 \subsection{Scientific rationale}
@@ -1292,7 +1302,7 @@ For a tilt-angle scan, three strategies are available (set via
 
 All workflow parameters are controlled by a single YAML file.
 Generate a fully annotated template with
-\cmd{python main.py --wf-cfg cfg.yml -W~2}.
+\cmd{shine --wf-cfg cfg.yml -W~2}.
 
 \subsection{Top-level sections}
 
@@ -1541,36 +1551,37 @@ alone.
 %% =========================================================================
 
 \begin{verbatim}
-NOA_v2_4_pkg/
-|-- main.py               Entry point (CLI)
-|-- status.py             Job-status monitor for generated DFT workflows
-|-- core/
-|   |-- config_io.py      YAML loader and template writer
-|   `-- workflow.py       Orchestrator (build, pp, plot, chi2)
-|-- vendor/               DFT workflow scripts
-|   |-- pre_gen.py        Molecular generation and screening
-|   |-- oct_wfgen.py      Octopus input generator
-|   |-- oct_wfpp.py       Octopus post-processor (incl. SOS beta)
-|   |-- oct_wfplot.py     Octopus plotting
-|   |-- g16_wfgen.py      Gaussian 16 input generator
-|   |-- g16_wfpp.py       Gaussian 16 post-processor
-|   |-- g16_wfplot.py     Gaussian 16 plotting
-|   `-- compare_tdm.py    TDM reconstruction verification utility
-|-- preprocessing/
-|   `-- geo_align.py      Geometry alignment and tilt-angle rotation
-|-- chi2/
-|   |-- descriptors.py    Descriptor loader and merger (CSV/JSON)
-|   |-- substrate.py      Substrate chi2/chi3 tensors (parametric + DFT)
-|   |-- tensor.py         chi2_eff computation, SOS beta, SHG amplitudes
-|   |-- shg_pattern.py    Polar, violin, twist-scan, tilt-scan plots
-|   `-- chi2_model.py     End-to-end pipeline runner
-|-- utils/
-|   |-- database.py       Seed database (ndjson) for WP1 screening records
-|   |-- remove_dupl.py    Duplicate file remover
-|   `-- symdet.py         Point-group detector
+SHINE_v3/
+|-- pyproject.toml        Build metadata and console-script entry points
+|-- README.md             Current quick-start, package layout, workflow layout
+|-- MANIFEST.in           Source-distribution completeness rules
+|-- shine/                Importable Python package
+|   |-- main.py           CLI entry point (console script: shine)
+|   |-- status.py         Live DFT workflow monitor (shine-status)
+|   |-- core/             YAML config loading and workflow orchestration
+|   |-- generation/       Adsorbate enumeration, alignment, symmetry screening
+|   |-- backends/
+|   |   |-- gaussian/     Gaussian16 generation, post-processing, plotting
+|   |   `-- octopus/      Octopus/LayerPCM generation, post-processing, plotting
+|   |-- chi2/             Descriptor loading, tensor algebra, chi2 model, plots
+|   |-- database/         ndjson seed database helpers
+|   `-- utils/            Small standalone utilities
 |-- yaml_templates/       Workflow and post-processing YAML examples
-|-- tests/                Small test systems and package test material
-`-- documentation/        This manual + LaTeX source
+|-- examples/             Reference inputs and small completed workflow snippets
+|-- tests/                Automated pytest suite
+`-- docs/                 Manual, paper draft, reports, legacy documentation
+\end{verbatim}
+
+Generated calculation folders are intentionally separate from the package
+code.  A typical working directory contains:
+
+\begin{verbatim}
+cfg.yml                  Workflow-build config
+pp.yml                   Post-processing / chi2 config
+structures/              Generated or copied XYZ structures
+wf_gaussian/             Gaussian workflow root
+wf_octopus/              Octopus/LayerPCM workflow root
+chi2_results/            chi2_summary.csv, database output, and plots/
 \end{verbatim}
 
 %% =========================================================================
@@ -1579,27 +1590,30 @@ NOA_v2_4_pkg/
 
 \begin{lstlisting}
 # Step 1: generate annotated YAML template
-python main.py --wf-cfg cfg.yml -W 2
+shine --wf-cfg cfg.yml -W 2
 
 # Optional: generate a post-processing-only template
-python main.py --pp-cfg pp.yml -V 2
+shine --pp-cfg pp.yml -V 2
 
 # Step 2: generate substituted molecular structures + DFT inputs
-python main.py --build-wf cfg.yml
+shine --build-wf cfg.yml
 
 # Step 3 (cluster): run DFT jobs, then post-process
-python main.py octopus pp   cfg.yml   # or: gaussian pp
-python main.py octopus plot cfg.yml
+shine octopus pp   cfg.yml   # or: gaussian pp
+shine octopus plot cfg.yml
 
 # Step 4: evaluate chi2 SHG model and generate plots
-python main.py chi2 run  pp.yml
-python main.py chi2 run  pp.yml --substrate WSe2 --omega-eV 1.55
-python main.py chi2 run  pp.yml --twist-range 0 60 5
-python main.py chi2 plot pp.yml
+shine chi2 run  pp.yml
+shine chi2 run  pp.yml --substrate WSe2 --omega-eV 1.55
+shine chi2 run  pp.yml --twist-range 0 60 5
+shine chi2 plot pp.yml
 
 # Alternative top-level post-processing launcher
-python main.py --pp pp.yml
+shine --pp pp.yml
 \end{lstlisting}
+
+From a source checkout without installation, replace \cmd{shine} with
+\cmd{python -m shine.main}.  The monitor entry point is \cmd{shine-status}.
 
 The scratch-level \file{../test/} folder is reserved for quick
 post-processing checks on existing summaries. It can contain lightweight
@@ -1615,24 +1629,24 @@ production DFT workflow folders.
 \toprule
 \textbf{Command} & \textbf{Action} \\
 \midrule
-\cmd{--wf-cfg cfg.yml -W 2} & Generate fully annotated YAML template \\
-\cmd{--pp-cfg pp.yml -V 2} & Generate chi2 post-processing YAML template \\
-\cmd{--build-wf cfg.yml} & Enumerate structures + generate DFT inputs \\
-\cmd{--pp pp.yml} & Run chi2 post-processing pipeline from YAML config \\
-\cmd{gaussian pp cfg.yml} & Post-process Gaussian output to descriptor CSV \\
-\cmd{gaussian plot cfg.yml} & Generate Gaussian plots \\
-\cmd{octopus pp cfg.yml} & Post-process Octopus output (incl.\ SOS $\beta$) \\
-\cmd{octopus plot cfg.yml} & Generate Octopus plots \\
-\cmd{chi2 run pp.yml} & Evaluate full $\chihyb$ model; write summary CSV + plots \\
-\cmd{chi2 run pp.yml --tddft-csv FILE} & Override TDDFT excited-state CSV \\
-\cmd{chi2 plot pp.yml} & Generate SHG pattern plots (polar, tilt, twist) \\
-\cmd{chi2 run ... --substrate WSe2} & Override substrate preset \\
-\cmd{chi2 run ... --omega-eV 1.55} & Override laser frequency (1.55\,eV = 800\,nm) \\
-\cmd{chi2 run ... --twist-range 0 60 5} & Twist-angle scan for bilayer \\
-\cmd{chi2 run ... -j 4} / \cmd{-V 3} & Parallel workers / console verbosity (1--3) \\
-\cmd{util remove-dupl --src A --ref B} & Remove duplicate XYZ structures (\cmd{--dry-run}, \cmd{--delete}) \\
-\cmd{util symdet structure.xyz} & Detect molecular point group (\cmd{--print-ops} for operations) \\
-\cmd{status.py --watch 10} & Live monitor of DFT job states across the workflow tree \\
+\cmd{shine --wf-cfg cfg.yml -W 2} & Generate fully annotated YAML template \\
+\cmd{shine --pp-cfg pp.yml -V 2} & Generate chi2 post-processing YAML template \\
+\cmd{shine --build-wf cfg.yml} & Enumerate structures + generate DFT inputs \\
+\cmd{shine --pp pp.yml} & Run chi2 post-processing pipeline from YAML config \\
+\cmd{shine gaussian pp cfg.yml} & Post-process Gaussian output to descriptor CSV \\
+\cmd{shine gaussian plot cfg.yml} & Generate Gaussian plots \\
+\cmd{shine octopus pp cfg.yml} & Post-process Octopus output (incl.\ SOS $\beta$) \\
+\cmd{shine octopus plot cfg.yml} & Generate Octopus plots \\
+\cmd{shine chi2 run pp.yml} & Evaluate full $\chihyb$ model; write summary CSV + plots \\
+\cmd{shine chi2 run pp.yml --tddft-csv FILE} & Override TDDFT excited-state CSV \\
+\cmd{shine chi2 plot pp.yml} & Generate SHG pattern plots (polar, tilt, twist) \\
+\cmd{shine chi2 run ... --substrate WSe2} & Override substrate preset \\
+\cmd{shine chi2 run ... --omega-eV 1.55} & Override laser frequency (1.55\,eV = 800\,nm) \\
+\cmd{shine chi2 run ... --twist-range 0 60 5} & Twist-angle scan for bilayer \\
+\cmd{shine chi2 run ... -j 4} / \cmd{-V 3} & Parallel workers / console verbosity (1--3) \\
+\cmd{shine util remove-dupl --src A --ref B} & Remove duplicate XYZ structures (\cmd{--dry-run}, \cmd{--delete}) \\
+\cmd{shine util symdet structure.xyz} & Detect molecular point group (\cmd{--print-ops} for operations) \\
+\cmd{shine-status --watch 10} & Live monitor of DFT job states across the workflow tree \\
 \bottomrule
 \end{tabularx}
 

@@ -421,9 +421,9 @@ def run_chi2(cfg, replot_only: bool = False):
     """
     from pathlib import Path as _P
     import pandas as _pd
-    from chi2.chi2_model import run as _chi2_run
-    from chi2 import substrate_from_config, plot_all
-    from chi2.tensor import compute_all, compute_channels
+    from ..chi2.chi2_model import run as _chi2_run
+    from ..chi2 import substrate_from_config, plot_all
+    from ..chi2.tensor import compute_all, compute_channels
     import numpy as _np
 
     c2 = cfg.get("chi2", {})

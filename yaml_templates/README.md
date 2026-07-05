@@ -15,8 +15,8 @@ Ordered from simplest to most advanced:
 Run with:
 
 ```bash
-python main.py --pp yaml_templates/01_pp_basic_bilayer.yaml
-python main.py --pp yaml_templates/02_pp_sos_bilayer_pointgroup.yaml -j 8 -V 1
+shine --pp yaml_templates/01_pp_basic_bilayer.yaml
+shine --pp yaml_templates/02_pp_sos_bilayer_pointgroup.yaml -j 8 -V 1
 ```
 
 Notes:
