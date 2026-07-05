@@ -568,7 +568,9 @@ def _synthetic_tilt_cfg(chi2_cfg: dict, p: dict) -> dict:
     if mode not in {"fill_missing", "reference", "mirror_negative"}:
         mode = "fill_missing"
 
-    tilt_block = chi2_cfg.get("tilt", {}) or {}
+    # 'tilt_scan' is the name used in the annotated YAML templates; 'tilt'
+    # is an older internal alias. Accept either, preferring tilt_scan.
+    tilt_block = chi2_cfg.get("tilt_scan", chi2_cfg.get("tilt", {})) or {}
     if tilt_spec is None:
         tilt_spec = tilt_block.get("angles_deg", None)
     if tilt_spec is None and "signed_tilt_range_deg" in chi2_cfg:

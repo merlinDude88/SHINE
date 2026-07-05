@@ -26,6 +26,74 @@ Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
   descriptors -> substrate -> seed-database chain, all exercised against
   the real 1071-row example dataset.
 
+## v3 — 0.3.0 — SLURM/config-wiring bug fixes
+
+Found via a systematic sweep: for every YAML key documented in the
+annotated templates, traced whether it is actually consumed by code
+anywhere in the package (not just declared). This surfaced several real,
+previously-silent gaps in the workflow-generation config surface,
+distinct from the screening-filter gaps fixed in v2.
+
+Confirmed real bugs, fixed:
+
+- **Octopus backend never emitted `#SBATCH --account`**: `SlurmConfig`
+  (Octopus) had no `account` field at all, unlike Gaussian's
+  `SlurmSettings`. On HPC systems that require an account/project for
+  billing, Octopus-backend job scripts could fail to submit. Added the
+  field, wired it from the shared `slurm.account` config key, and added
+  the conditional `#SBATCH --account=...` line to both the GS/Casida
+  array script and the geometry-optimization array script.
+- **`slurm.mem_per_cpu` documented in both backends, implemented in
+  neither**: no dataclass field existed in `SlurmSettings` (Gaussian) or
+  `SlurmConfig` (Octopus); never written to any `#SBATCH` line in either
+  backend. Added the field and the corresponding `#SBATCH --mem-per-cpu=...`
+  line to all four SLURM-script generators (Gaussian per-stage script and
+  array wrapper; Octopus GS/Casida array and geometry-optimization array).
+- **`gaussian.chk_management.{write_fchk,keep_chk,compress_chk}` silently
+  ignored**: `workflow.py` forwarded this block into the config it writes,
+  but `generate.py`'s `build_cfg()` never read it back out, so checkpoint
+  handling always used the hardcoded defaults regardless of what a user
+  set. Wired it into `build_cfg()`.
+- **`formchk` conversion was dead code**: the helper that actually runs
+  `formchk` (`_chk_cleanup_lines`) was placed *after* the
+  `if __name__ == "__main__":` guard that calls `main()`, so it was
+  never reachable even once wired up above -- calling it raised
+  `NameError` at the exact point a real workflow would trigger it,
+  i.e. whenever a TD stage with `Density=Current` needed its `.fchk` for
+  the excited-state dipole shift. Moved the function before its call
+  site. Without this, `beta_eff_single_transition`'s two-level model was
+  silently falling back to its less-accurate `|mu_ge|` proxy for
+  $\Delta\mu_{eg}$ in every Gaussian-backend run, since the `.fchk` file
+  needed for the real value was never produced.
+- **Gaussian's array wrapper read a nonexistent `cfg.slurm.time`
+  attribute** (the real field is `time_limit`): `getattr(cfg.slurm,
+  "time", None)` always returned `None`, so the array wrapper's job time
+  limit silently ignored the user's `slurm.time`/`time_limit` setting and
+  used a hardcoded 1-hour fallback instead. Fixed to read `time_limit`.
+- **`chi2.tilt_scan.{angles_deg,phi_deg}` documented; code read
+  `chi2.tilt.angles_deg`**: only affects the `synthetic_tilt` diagnostic
+  shortcut (real DFT-driven tilt scans are unaffected, since those come
+  from actual descriptor rows). Made the code accept `tilt_scan` as the
+  primary key, falling back to the legacy `tilt` name.
+
+Documentation-only correction (not a functional bug): `output_matrix_elements`
+is unconditionally hardcoded on in the Octopus GS input (deliberately --
+it is cheap and required for the SOS beta reconstruction, so always-on is
+the safer default) but was documented as a toggle. Comments corrected to
+say so rather than changing the — already correct — always-on behavior.
+
+Also made `octopus/generate.py` accept `radius_ang`/`spacing_ang` as
+bare-numeric-Angstrom aliases for `radius`/`spacing` directly, in addition
+to the pre-formatted Octopus expression strings it already accepted. This
+is defensive, not a required fix: `workflow.py`'s `build_octopus()`
+already translates `gs.radius_ang`/`gs.spacing_ang` correctly before
+calling this script, so the documented, supported `shine --build-wf` path
+was never affected. It only matters if `octopus/generate.py` is invoked
+directly with a config using those key names.
+
+10 new regression tests (`tests/test_slurm_and_config_wiring.py`) lock in
+every fix above. Full suite: 24/24 passing on a clean install.
+
 ## v2 — 0.2.0 — screening-filter wiring
 
 Several screening filters were documented (in the manual and the annotated

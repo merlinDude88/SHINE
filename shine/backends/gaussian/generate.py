@@ -168,6 +168,7 @@ class SlurmSettings:
     nodes: int = 1
     ntasks_per_node: int = 1
     cpus_per_task: int = 48
+    mem_per_cpu: Optional[str] = None
     stdout: str = "slurm.out%j"
     stderr: str = "slurm.err%j"
     env_lines: str = ""
@@ -262,6 +263,11 @@ def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     cfg.gaussian.mult_anion = int(cli.mult_anion or deep_get(raw, ["mult_anion"], cfg.gaussian.mult_anion))
     cfg.gaussian.mult_cation = int(cli.mult_cation or deep_get(raw, ["mult_cation"], cfg.gaussian.mult_cation))
 
+    chk_raw = deep_get(raw, ["chk_management"], {}) or {}
+    cfg.chk_write_fchk = bool(chk_raw.get("write_fchk", cfg.chk_write_fchk))
+    cfg.chk_keep = bool(chk_raw.get("keep_chk", cfg.chk_keep))
+    cfg.chk_compress = bool(chk_raw.get("compress_chk", cfg.chk_compress))
+
     opt_raw = deep_get(raw, ["gaussian", "optimization"], {}) or {}
     cfg.gaussian.optimization.opt = sanitize_ascii(cli.opt or opt_raw.get("opt", cfg.gaussian.optimization.opt)) or cfg.gaussian.optimization.opt
     cfg.gaussian.optimization.calcfc = bool(cli.calcfc) if cli.calcfc else bool(opt_raw.get("calcfc", cfg.gaussian.optimization.calcfc))
@@ -279,6 +285,7 @@ def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     cfg.slurm.nodes = int(cli.nodes or slurm_raw.get("nodes", cfg.slurm.nodes))
     cfg.slurm.ntasks_per_node = int(cli.ntasks_per_node or slurm_raw.get("ntasks_per_node", cfg.slurm.ntasks_per_node))
     cfg.slurm.cpus_per_task = int(cli.cpus_per_task or slurm_raw.get("cpus_per_task", cfg.slurm.cpus_per_task))
+    cfg.slurm.mem_per_cpu = sanitize_ascii(slurm_raw.get("mem_per_cpu", cfg.slurm.mem_per_cpu)) or None
     cfg.slurm.stdout = sanitize_ascii(cli.stdout or slurm_raw.get("stdout", cfg.slurm.stdout)) or cfg.slurm.stdout
     cfg.slurm.stderr = sanitize_ascii(cli.stderr or slurm_raw.get("stderr", cfg.slurm.stderr)) or cfg.slurm.stderr
     cfg.slurm.env_lines = cli.env_lines if cli.env_lines else slurm_raw.get("env_lines", cfg.slurm.env_lines) or ""
@@ -400,6 +407,31 @@ def build_td_route(cfg: WorkflowConfig) -> str:
     return " ".join(toks)
 
 
+def _chk_cleanup_lines(chk_path: str, write_fchk: bool,
+                        keep: bool, compress: bool) -> str:
+    """Return bash lines to manage the .chk file after a Gaussian job.
+
+    Parameters
+    ----------
+    chk_path   : path to the .chk file (as used in the job script)
+    write_fchk : if True, run formchk first
+    keep       : if True, keep the .chk file unchanged
+    compress   : if True, gzip instead of deleting (only when keep=False)
+
+    Produces a small inline bash block appended to the SLURM job script.
+    """
+    lines = ["", "# -- checkpoint file management --"]
+    if write_fchk:
+        fchk = chk_path.replace(".chk", ".fchk")
+        lines.append(f"formchk {chk_path} {fchk} && echo '[OK] fchk written'")
+    if not keep:
+        if compress:
+            lines.append(f"gzip -f {chk_path} && echo '[OK] chk compressed'")
+        else:
+            lines.append(f"rm -f {chk_path} && echo '[OK] chk removed'")
+    return "\n".join(lines) + "\n"
+
+
 def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
     """
     Build SLURM script for one stage directory.
@@ -428,6 +460,10 @@ def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
         f"#SBATCH --nodes={s.nodes}\n"
         f"#SBATCH --ntasks-per-node={s.ntasks_per_node}\n"
         f"#SBATCH --cpus-per-task={s.cpus_per_task}\n"
+    )
+    if getattr(s, "mem_per_cpu", None):
+        header += f"#SBATCH --mem-per-cpu={s.mem_per_cpu}\n"
+    header += (
         f"#SBATCH --output={s.stdout}\n"
         f"#SBATCH --error={s.stderr}\n"
         f"#SBATCH --chdir={stage_dir.resolve()}\n"
@@ -489,6 +525,27 @@ def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
         '"$G16_PATH" < "$INPUT" > "$STAGE_LOG"\n'
         f'echo "[DONE] {jobname}"\n'
     )
+
+    # Checkpoint-file management (chk_management block): only relevant after
+    # the TD stage, since that is the checkpoint state post-processing reads
+    # (mol_dir/chk/<mol>.fchk) for TDDFT excited-state data and, when
+    # Density=Current was requested, the excited-state dipole shift Delta-mu.
+    if log_rel.endswith("stage_td.log"):
+        mol_name_guess = stage_dir.parent.name
+        chk_path = f"../chk/{mol_name_guess}.chk"
+        if getattr(cfg, "chk_write_fchk", True):
+            body += _chk_cleanup_lines(
+                chk_path,
+                write_fchk=True,
+                keep=bool(getattr(cfg, "chk_keep", False)),
+                compress=bool(getattr(cfg, "chk_compress", False)),
+            )
+        elif not getattr(cfg, "chk_keep", False):
+            body += _chk_cleanup_lines(
+                chk_path, write_fchk=False,
+                keep=False,
+                compress=bool(getattr(cfg, "chk_compress", False)),
+            )
 
     # Optional scratch cleanup
     if getattr(cfg, "clean_scratch", True):
@@ -1615,10 +1672,12 @@ def write_submit_array_helpers(out_root: Path, cfg: WorkflowConfig, max_concurre
 #SBATCH --output=logs/array_%A_%a.out
 #SBATCH --error=logs/array_%A_%a.err
 #SBATCH --partition=__ARRAY_PARTITION__
+__ARRAY_ACCOUNT_LINE__
 #SBATCH --time=__ARRAY_TIME__
 #SBATCH --nodes=__ARRAY_NODES__
 #SBATCH --ntasks-per-node=__ARRAY_NTASKS_PER_NODE__
 #SBATCH --cpus-per-task=__ARRAY_CPUS_PER_TASK__
+__ARRAY_MEM_LINE__
 # NOTE:
 #   This script supports TWO array modes, controlled by a file written by submit_all.sh:
 #     - submit  (default): array_jobs.list contains shell commands (typically `cd ... && sbatch ./run.slurm ...`)
@@ -1682,18 +1741,32 @@ fi
 
     # Fill SBATCH defaults for compute-array mode (used only when .array_mode == compute).
     part = getattr(cfg.slurm, "partition", None) or "standard"
-    tim = getattr(cfg.slurm, "time", None) or "0-01:00:00"
+    tim = getattr(cfg.slurm, "time_limit", None) or "0-01:00:00"
     nodes = int(getattr(cfg.slurm, "nodes", 1) or 1)
     ntpn = int(getattr(cfg.slurm, "ntasks_per_node", 1) or 1)
     cpt = int(getattr(cfg.slurm, "cpus_per_task", 1) or 1)
+    acct = getattr(cfg.slurm, "account", None)
+    mem_per_cpu = getattr(cfg.slurm, "mem_per_cpu", None)
+    account_line = f"#SBATCH --account={acct}" if acct else ""
+    mem_line = f"#SBATCH --mem-per-cpu={mem_per_cpu}" if mem_per_cpu else ""
 
+    # __ARRAY_ACCOUNT_LINE__ / __ARRAY_MEM_LINE__ each sit on their own
+    # template line; drop that whole line when the setting is unset, rather
+    # than leaving a blank line where an #SBATCH directive would go.
+    submit_array_filled = "\n".join(
+        line for line in submit_array.split("\n")
+        if (line != "__ARRAY_ACCOUNT_LINE__" or account_line)
+        and (line != "__ARRAY_MEM_LINE__" or mem_line)
+    )
     submit_array_filled = (
-        submit_array
+        submit_array_filled
         .replace("__ARRAY_PARTITION__", str(part))
+        .replace("__ARRAY_ACCOUNT_LINE__", account_line)
         .replace("__ARRAY_TIME__", str(tim))
         .replace("__ARRAY_NODES__", str(nodes))
         .replace("__ARRAY_NTASKS_PER_NODE__", str(ntpn))
         .replace("__ARRAY_CPUS_PER_TASK__", str(cpt))
+        .replace("__ARRAY_MEM_LINE__", mem_line)
     )
 
     write_file(out_root / "submit_array.sh", submit_array_filled, make_executable=True)
@@ -2135,28 +2208,4 @@ def main() -> None:
 if __name__ == "__main__":
     import sys
     sys.exit(main())
-
-def _chk_cleanup_lines(chk_path: str, write_fchk: bool,
-                        keep: bool, compress: bool) -> str:
-    """Return bash lines to manage the .chk file after a Gaussian job.
-
-    Parameters
-    ----------
-    chk_path   : path to the .chk file (as used in the job script)
-    write_fchk : if True, run formchk first
-    keep       : if True, keep the .chk file unchanged
-    compress   : if True, gzip instead of deleting (only when keep=False)
-
-    Produces a small inline bash block appended to the SLURM job script.
-    """
-    lines = ["", "# -- checkpoint file management --"]
-    if write_fchk:
-        fchk = chk_path.replace(".chk", ".fchk")
-        lines.append(f"formchk {chk_path} {fchk} && echo '[OK] fchk written'")
-    if not keep:
-        if compress:
-            lines.append(f"gzip -f {chk_path} && echo '[OK] chk compressed'")
-        else:
-            lines.append(f"rm -f {chk_path} && echo '[OK] chk removed'")
-    return "\n".join(lines) + "\n"
 

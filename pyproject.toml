@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shine"
-version = "0.2.0"
+version = "0.3.0"
 description = "SHG Interface screening ENgine: automated DFT/TDDFT screening and chi(2)_eff SHG modeling for hybrid organic/2D-material interfaces"
 readme = "README.md"
 requires-python = ">=3.9"

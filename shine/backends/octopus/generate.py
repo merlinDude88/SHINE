@@ -286,10 +286,12 @@ def compute_com(elems: List[str], coords: List[List[float]]) -> List[float]:
 class SlurmConfig:
     job_name: str = "layerpcm_scan"
     partition: str = "standard"
+    account: Optional[str] = None
     time: str = "0-02:00:00"
     nodes: int = 1
     ntasks_per_node: int = 48
     cpus_per_task: int = 1
+    mem_per_cpu: Optional[str] = None
   #  gres: str = "gpu:1"
     stdout: str = "slurm.out%j"
     stderr: str = "slurm.err%j"
@@ -490,6 +492,19 @@ submit:
     Path(path).write_text(yml, encoding="utf-8")
     info(f"Template config written: {Path(path).resolve()}")
 
+def _resolve_length_ang(block: Dict[str, Any], key: str, key_ang: str, default: str) -> str:
+    """Resolve an Octopus length input (e.g. Radius, Spacing) that can be
+    given either as a pre-formatted Octopus expression under `key`
+    (e.g. radius: "6*Angstrom") or as a bare numeric Angstrom value under
+    `key_ang` (e.g. radius_ang: 6.0), which is the form documented as
+    MANDATORY in the annotated workflow templates. `key_ang` takes
+    precedence if both are present.
+    """
+    if key_ang in block:
+        return f"{float(block[key_ang])}*Angstrom"
+    return str(block.get(key, default))
+
+
 def cfg_from_yaml(path: Path, override_in: Optional[Path], override_out: Optional[Path]) -> WorkflowConfig:
     if yaml is None:
         die("PyYAML not installed; cannot read YAML. (pip install pyyaml)")
@@ -590,10 +605,12 @@ def cfg_from_yaml(path: Path, override_in: Optional[Path], override_out: Optiona
     slurm = SlurmConfig(
         job_name=str(sl.get("job_name", "layerpcm_scan")),
         partition=str(sl.get("partition", "standard")),
+        account=(str(sl["account"]) if sl.get("account") else None),
         time=str(sl.get("time", "0-02:00:00")),
         nodes=int(sl.get("nodes", 1)),
         ntasks_per_node=int(sl.get("ntasks_per_node", 48)),
         cpus_per_task=int(sl.get("cpus_per_task", 1)),
+        mem_per_cpu=(str(sl["mem_per_cpu"]) if sl.get("mem_per_cpu") else None),
         stdout=str(sl.get("stdout", "slurm.out%j")),
         stderr=str(sl.get("stderr", "slurm.err%j")),
         env_lines=str(sl.get("env_lines", "ulimit -s unlimited\nulimit -f unlimited")).rstrip(),
@@ -642,8 +659,8 @@ def cfg_from_yaml(path: Path, override_in: Optional[Path], override_out: Optiona
         calculation_mode=str(octo.get("calculation_mode", "gs")),
         from_scratch_default=bool(octo.get("from_scratch", True)),
         experimental_features=bool(octo.get("experimental_features", True)),
-        radius=str(octo.get("radius", "6*Angstrom")),
-        spacing=str(octo.get("spacing", "0.24*Angstrom")),
+        radius=_resolve_length_ang(octo, "radius", "radius_ang", "6*Angstrom"),
+        spacing=_resolve_length_ang(octo, "spacing", "spacing_ang", "0.24*Angstrom"),
         units_output=str(octo.get("units_output", "eV_Angstrom")),
         extra_states=int(octo.get("extra_states", 10)),
         pseudo_set=str(octo.get("pseudo_set", "hgh_lda")),
@@ -1151,10 +1168,14 @@ def write_run_array_slurm(cfg: WorkflowConfig, out_root: Path, n_tasks: int) -> 
     script.append("#!/bin/bash -l")
     script.append(f"#SBATCH --job-name={s.job_name}")
     script.append(f"#SBATCH --partition={s.partition}")
+    if getattr(s, "account", None):
+        script.append(f"#SBATCH --account={s.account}")
     script.append(f"#SBATCH --time={s.time}")
     script.append(f"#SBATCH --nodes={s.nodes}")
     script.append(f"#SBATCH --ntasks-per-node={s.ntasks_per_node}")
     script.append(f"#SBATCH --cpus-per-task={s.cpus_per_task}")
+    if getattr(s, "mem_per_cpu", None):
+        script.append(f"#SBATCH --mem-per-cpu={s.mem_per_cpu}")
  #  script.append(f"#SBATCH --gres={s.gres}")
     def _abs_log(template: str, token: str) -> str:
         """Return absolute log path — prepend out_root if template is relative."""
@@ -1270,10 +1291,14 @@ def write_run_go_slurm(cfg: WorkflowConfig, out_root: Path, n_mols: int) -> None
     script.append("#!/bin/bash -l")
     script.append(f"#SBATCH --job-name={s.job_name}_go")
     script.append(f"#SBATCH --partition={s.partition}")
+    if getattr(s, "account", None):
+        script.append(f"#SBATCH --account={s.account}")
     script.append(f"#SBATCH --time={s.time}")
     script.append(f"#SBATCH --nodes={s.nodes}")
     script.append(f"#SBATCH --ntasks-per-node={s.ntasks_per_node}")
     script.append(f"#SBATCH --cpus-per-task={s.cpus_per_task}")
+    if getattr(s, "mem_per_cpu", None):
+        script.append(f"#SBATCH --mem-per-cpu={s.mem_per_cpu}")
     # For array jobs use %A (array job ID) + %a (task index) so each task gets
     # its own log file.  Replace any %j token the user put in their template;
     # if the template already uses %A/%a leave it untouched.

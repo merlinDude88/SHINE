@@ -113,7 +113,8 @@ octopus:
     extra_states: 100               # empty KS states for Casida (>= n_excitations)
     xc: lda_x+lda_c_pz
     pseudopotentials: hgh_lda
-    output_matrix_elements: true    # write static/ks_me_multipoles.{1,2,3} (required for SOS beta)
+    output_matrix_elements: true    # Always written regardless of this value (cheap,
+                                     # needed for SOS beta); kept here for documentation only
                                      # These are written by the GS run and re-used by Casida
 
     layerpcm:
@@ -368,7 +369,7 @@ octopus:
     extra_states:  100              # Empty KS states (must be >= n_excitations)
     xc:            lda_x+lda_c_pz  # XC functional (pbe also works)
     pseudopotentials: hgh_lda       # Pseudopotential set
-    output_matrix_elements: true    # Write ks_me_multipoles.{1,2,3}
+    output_matrix_elements: true    # Always written (see NOTE above); not actually toggleable
                                      # REQUIRED for full SOS beta calculation
 
     layerpcm:
