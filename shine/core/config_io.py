@@ -167,6 +167,7 @@ chi2:
   N_s:      0.01                    # MANDATORY: molecular surface density (molecules/Ang^2)
   omega_eV: 0.0                     # probe photon energy (0=static, 1.55=800nm)
   use_sos:  true                    # use full SOS beta if Casida data available
+  include_efish: true               # set false to suppress EFISH from permanent dipoles
 
   save_database: true
   db_path: screening.ndjson
@@ -437,6 +438,7 @@ chi2:
   gamma_CT_eV: 0.10
 
   use_sos:   true                   # Full SOS beta if Casida data available
+  include_efish: true               # set false to suppress EFISH from permanent dipoles
   f_thresh:  0.001                  # Min oscillator strength for SOS states
 
   chi2_int:
@@ -529,6 +531,7 @@ chi2:
   gamma_CT_eV: 0.10                   # CT linewidth (eV)
 
   use_sos: false                      # true -> build full SOS beta from Octopus Casida data
+  include_efish: true                 # set false to suppress EFISH from permanent dipoles
   sos_max_states: null                # optional cap on SOS states (top by oscillator strength)
   jobs: 1                             # parallel workers for chi2 tensor assembly
   progress: true                      # show progress bar while assembling chi2 tensors
@@ -646,6 +649,7 @@ chi2:
   gamma_CT_eV: 0.10                   # CT/interface linewidth (eV)
 
   use_sos: false                      # true -> use full SOS beta when Octopus data is available
+  include_efish: true                 # set false to suppress EFISH from permanent dipoles
   f_thresh: 0.001                    # oscillator-strength cutoff for SOS states
   sos_max_states: null               # optional cap on SOS states (top by oscillator strength)
   jobs: 1                             # parallel workers for chi2 tensor assembly
@@ -788,6 +792,7 @@ chi2:
   gamma_CT_eV: 0.10                   # CT/interface linewidth (eV)
 
   use_sos: true                       # full SOS from Octopus Casida/static data
+  include_efish: true                 # set false to suppress EFISH from permanent dipoles
   f_thresh: 0.001                     # oscillator-strength cutoff for SOS states
   sos_max_states: null                # optional cap on SOS states (top by oscillator strength)
   jobs: 1                             # parallel workers for chi2 tensor assembly

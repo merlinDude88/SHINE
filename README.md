@@ -155,7 +155,9 @@ Ready-made post-processing examples are also available in `yaml_templates/`:
 `workflow_root` at a folder of already-completed DFT jobs (no `--build-wf`
 step required) to read descriptors directly. Enable only one of `gaussian`
 or `octopus` at a time; `static_dir`/`casida_dir` under `octopus` are only
-needed when `chi2.use_sos: true`.
+needed when `chi2.use_sos: true`. Set `chi2.include_efish: false` when a
+system should exclude the EFISH term, for example a nominally non-dipolar
+pristine molecule whose raw geometry gives a small numerical dipole.
 
 ## Testing
 

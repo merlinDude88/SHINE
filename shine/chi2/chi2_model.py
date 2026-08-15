@@ -59,6 +59,7 @@ _DEFAULTS = {
     "log_violin":      False,
     "dpi":             150,
     "use_sos":         True,    # try full SOS if Casida data available
+    "include_efish":   True,    # include chi2_EFISH from molecular dipole + substrate chi3
     "f_thresh":        0.001,   # min oscillator strength for SOS states
     "sos_max_states":  None,    # optional cap on number of SOS states (top by oscillator strength)
     "jobs":            1,       # parallel workers for chi2 tensor assembly
@@ -145,6 +146,7 @@ chi2:
   gamma_eV: 0.05               # molecular linewidth (eV)
   gamma_CT_eV: 0.10            # CT state linewidth (eV)
   use_sos: true                # use full SOS beta if Casida data available
+  include_efish: true          # include EFISH from permanent dipole + substrate chi3
   f_thresh: 0.001              # min oscillator strength for SOS states
   sos_max_states: null         # optional cap on SOS states (top by oscillator strength)
   jobs: 1                      # parallel workers for chi2 tensor assembly
@@ -375,6 +377,7 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         gamma_CT_eV = float(p["gamma_CT_eV"]),
         eps_para    = eps_para,
         eps_perp    = eps_perp,
+        include_efish = bool(p["include_efish"]),
         n_jobs      = int(p["jobs"]),
         progress    = inner_progress,
         progress_desc = "chi2 tensors",

@@ -685,6 +685,7 @@ def chi2_effective(
     gamma_CT_eV: float = 0.10,
     eps_para:    float = 1.0,
     eps_perp:    float = 1.0,
+    include_efish: bool = True,
     psi_deg:     float = 0.0,
     psi_average: bool  = False,
     n_psi:       int   = 36,
@@ -701,6 +702,7 @@ def chi2_effective(
     gamma_CT_eV : CT state linewidth in eV
     eps_para    : substrate in-plane ε (from LayerPCM first layer)
     eps_perp    : substrate out-of-plane ε (from LayerPCM first layer)
+    include_efish : include χ⁽²⁾_EFISH from the molecular permanent dipole
     psi_deg     : molecular roll angle ψ (ignored when psi_average=True)
     psi_average : average χ²_mol and χ²_EFISH over all ψ (disordered films)
     n_psi       : number of ψ quadrature points
@@ -719,9 +721,12 @@ def chi2_effective(
 
     chi2_m = chi2_mol_tensor(row, omega_eV, gamma_eV,
                              psi_deg, psi_average, n_psi)
-    chi2_e = chi2_efish_tensor(row, chi3_ml,
-                               eps_para, eps_perp,
-                               psi_deg, psi_average, n_psi)
+    if include_efish:
+        chi2_e = chi2_efish_tensor(row, chi3_ml,
+                                   eps_para, eps_perp,
+                                   psi_deg, psi_average, n_psi)
+    else:
+        chi2_e = np.zeros((3, 3, 3), dtype=float)
     chi2_i = chi2_int_tensor(row, omega_eV, gamma_CT_eV)
 
     return chi2_ml + chi2_m + chi2_e + chi2_i
@@ -735,6 +740,7 @@ def compute_all(
     gamma_CT_eV: float = 0.10,
     eps_para:    float = 1.0,
     eps_perp:    float = 1.0,
+    include_efish: bool = True,
     psi_average: bool  = False,
     n_psi:       int   = 36,
     twist_angles: Optional[np.ndarray] = None,
@@ -765,6 +771,7 @@ def compute_all(
             omega_eV=omega_eV, gamma_eV=gamma_eV,
             gamma_CT_eV=gamma_CT_eV,
             eps_para=eps_para, eps_perp=eps_perp,
+            include_efish=include_efish,
             psi_average=psi_average, n_psi=n_psi,
             **kw,
         )

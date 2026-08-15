@@ -201,6 +201,7 @@ chi2:
   gamma_eV:  0.05                     # Molecular linewidth (eV)
 
   use_sos:   true                     # Use full SOS β if Casida data available
+  include_efish: true                 # set false to suppress EFISH from permanent dipoles
   f_thresh:  0.001                    # Min oscillator strength for SOS states
 
   chi2_int:

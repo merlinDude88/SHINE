@@ -47,3 +47,29 @@ def test_shg_intensity_is_nonnegative():
     chi2 = substrate.get_substrate("MoS2").chi2
     e = np.array([0.0, 1.0, 0.0])
     assert tensor.shg_intensity(chi2, e, e) >= 0.0
+
+
+def test_include_efish_flag_disables_dipole_chi3_term():
+    sub = substrate.get_substrate("MoS2")
+    row = {
+        "mu0": 2.0,
+        "mu_x": 0.0,
+        "mu_y": 0.0,
+        "mu_z": 2.0,
+        "theta": 0.0,
+        "phi": 0.0,
+        "N_s": 1.0,
+        "E_eg": float("nan"),
+        "mu_ge": float("nan"),
+        "S_overlap": float("nan"),
+        "E_CT": float("nan"),
+    }
+
+    with_efish = tensor.chi2_effective(row, sub, eps_para=16.52, eps_perp=10.08)
+    without_efish = tensor.chi2_effective(
+        row, sub, eps_para=16.52, eps_perp=10.08, include_efish=False
+    )
+    efish = tensor.chi2_efish_tensor(row, sub.chi3, eps_para=16.52, eps_perp=10.08)
+
+    assert np.linalg.norm(efish) > 0.0
+    assert np.allclose(with_efish - without_efish, efish)

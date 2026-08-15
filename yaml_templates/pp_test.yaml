@@ -79,6 +79,7 @@ chi2:
   twist_polar_plot: false  # per-system polar maps coloured by substrate twist
   twist_channel: []  # channels for per-system twist scan curves shg_twist_<ch>.png
   use_sos: true  # false -> two-level molecular model from summary CSV; true -> full SOS (needs complete Casida/static data)
+  include_efish: true  # set false to suppress EFISH from permanent dipoles
   f_thresh: 0.001  # oscillator-strength cutoff used only when use_sos=true
   sos_max_states: 300 # keep top-N Casida states ranked by oscillator strength in SOS
 

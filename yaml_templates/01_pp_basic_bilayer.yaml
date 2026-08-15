@@ -31,6 +31,7 @@ chi2:
   gamma_CT_eV: 0.10
 
   use_sos: false
+  include_efish: true
   channels: [pp, ps, sp, ss, pz, sz, zp, zs]
   twist_channel: [pp]
   n_phi: 360

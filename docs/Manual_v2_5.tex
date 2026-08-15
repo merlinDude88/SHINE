@@ -512,6 +512,11 @@ where:
   \item $N_s$ = surface molecular density (molecules per \AA$^2$).
 \end{itemize}
 
+Set \texttt{chi2.include\_efish: false} to suppress this contribution for
+systems where the permanent dipole should not enter the model, for example a
+nominally non-dipolar pristine molecule whose unrelaxed geometry gives a small
+numerical dipole.
+
 \textbf{Tilt dependence (common case: $\boldsymbol{\mu}_0\parallel z_{\mathrm{mol}}$, $\phi=\psi=0$):}
 $F^{\mathrm{DC}}_z = N_s\mu_0\cos\theta/\varepsilon_\perp$ (out-of-plane; maximum at $\theta=0^\circ$, zero at $\theta=90^\circ$).
 $F^{\mathrm{DC}}_x = N_s\mu_0\sin\theta/\varepsilon_\parallel$ (in-plane; zero at $\theta=0^\circ$, maximum at $\theta=90^\circ$).
@@ -1447,6 +1452,7 @@ chi2:
   gamma_CT_eV: 0.10              # CT linewidth
 
   use_sos: false                 # true -> full SOS beta from Casida/static data
+  include_efish: true            # false -> suppress EFISH from permanent dipoles
   f_thresh: 0.001                # oscillator-strength cutoff in SOS path
   sos_max_states: null           # optional cap on SOS states (top by oscillator strength)
   jobs: 1                        # parallel workers for chi2 tensor assembly
