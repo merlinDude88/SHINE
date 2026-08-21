@@ -115,7 +115,7 @@ _DEFAULTS = {
 CHI2_YAML_SECTION = """
 chi2:
   substrate:
-    type: monolayer             # monolayer | bilayer | multilayer | from_dft
+    type: monolayer             # monolayer | bilayer | multilayer | external_data
     material: MoS2              # MoS2 | WSe2 | hBN | weak
     # point_group: C3v          # optional symmetry override (C3v/C6v/D3h/D3d/D6h)
     # point_group2: C3v         # optional for bilayer layer-2 (if omitted, homo-bilayer reuses point_group)
@@ -134,6 +134,9 @@ chi2:
     #   - {material: MoS2, orientation_deg: 0.0, twist_deg: 0.0, overlay_translation_frac: [0.0, 0.0]}
     #   - {material: WSe2, orientation_deg: 0.0, twist_range: [0, 60, 5], overlay_translation_frac: [0.3333, 0.6667]}
     # scan_layer: 2             # optional global scan-layer index (1-based)
+    # external_data example:
+    # external_path: /path/to/SHG_data_MoS2/Monolayer
+    # format: wannier90_shg
   dielectric:
     eps_para: 16.52             # in-plane dielectric constant (MoS2 LayerPCM)
     eps_perp: 10.08             # out-of-plane dielectric constant

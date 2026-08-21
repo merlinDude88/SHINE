@@ -424,7 +424,7 @@ chi2:
   enabled: false                    # false -> skip during --build-wf
 
   substrate:
-    type: monolayer                 # monolayer | bilayer | multilayer | from_dft
+    type: monolayer                 # monolayer | bilayer | multilayer | external_data
     material: MoS2                  # MoS2 | WSe2 | hBN | weak
     # Legacy aliases still accepted: type: preset + name: MoS2
 
@@ -505,7 +505,7 @@ chi2:
   outdir: chi2_results                # output folder for csv + plots
 
   substrate:
-    type: bilayer                     # monolayer | bilayer | multilayer | from_dft
+    type: bilayer                     # monolayer | bilayer | multilayer | external_data
     material: MoS2                    # layer-1 preset material
     material2: MoS2                   # layer-2 preset material (bilayer)
     # point_group: C3v               # optional symmetry override for layer-1
@@ -603,7 +603,7 @@ chi2:
   outdir: chi2_results                # output folder for chi2 tables and figures
 
   substrate:
-    type: bilayer                     # monolayer | bilayer | multilayer | from_dft
+    type: bilayer                     # monolayer | bilayer | multilayer | external_data
     material: MoS2                    # preset substrate for layer-1
     material2: MoS2                   # preset substrate for layer-2
     # point_group: C3v               # optional symmetry override for layer-1
@@ -620,8 +620,9 @@ chi2:
     # chi3_zzxx: 0.3
     # chi3_zzzz: 1.0
     twist_range: [0, 60, 10]          # scan over layer-2 twist (deg)
-    # type=from_dft:
-    # dft_path: /path/to/substrate_sos.npz
+    # type=external_data:
+    # external_path: /path/to/substrate_sos.npz
+    # format: external_sos_npz
     # fallback_material: MoS2
 
     # type=multilayer (recommended format):
@@ -726,7 +727,7 @@ chi2:
   outdir: chi2_results                # output folder for chi2 tables and figures
 
   substrate:
-    type: multilayer                  # monolayer | bilayer | multilayer | from_dft
+    type: multilayer                  # monolayer | bilayer | multilayer | external_data
     # point_group: C3v               # optional global/default symmetry override
     twist_zero_reference: auto        # auto: homo-stacks use i-symmetric phase at twist=0
     isymmetric_shift_deg: 60.0        # internal shift used when twist_zero_reference applies
@@ -764,9 +765,14 @@ chi2:
     # Alternate compact syntax also supported:
     # material1/material2/... + orientation_deg1/... + twist_deg1/...
 
-    # from_dft mode:
-    # dft_path: /path/to/substrate_sos.npz
-    # code: external
+    # external_data mode:
+    # external_path: /path/to/substrate_sos.npz
+    # format: external_sos_npz
+    # Or direct Wannier90 SHG tables:
+    # external_path: /path/to/SHG_data_MoS2/Monolayer  # contains wannier90-shg_abc.dat
+    # format: wannier90_shg                   # reads columns: energy_eV, Re chi2, Im chi2
+    # chi2_scale: 1.0                         # optional pm/V rescaling
+    # chi3_*: optional fallback chi3 for EFISH when only direct chi2 tables are supplied
     # k_grid: [12, 12, 1]
     # broadening_eV: 0.05
     # inversion_symmetric: false

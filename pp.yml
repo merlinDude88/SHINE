@@ -1,0 +1,94 @@
+# =============================================================================
+# shine — chi2 post-processing config (basic)
+# Generated with: shine --pp-cfg chi2_pp.yml -V 1
+# =============================================================================
+
+gaussian:
+  enabled: false                      # true -> read Gaussian pp CSV
+  workflow_root: wf_gaussian          # expects gaussian_summary.csv (or g16_summary.csv)
+  tilt_zero_is_flat: true             # input tilt convention: 0=flat, 90=vertical (converted internally)
+
+octopus:
+  enabled: true                       # true -> read Octopus pp CSV
+  workflow_root: wf_octopus           # expects octopus_gs_summary.csv (or oct_summary.csv)
+  tilt_zero_is_flat: true             # default Octopus tilt convention: 0=flat, 90=vertical (converted internally)
+  static_dir: static                  # for use_sos=true: static/info + ks_me_multipoles.{1,2,3}
+  casida_dir: casida                  # for use_sos=true: casida + casida_excitations/
+
+chi2:
+  outdir: chi2_results                # output folder for csv + plots
+
+  substrate:
+    type: bilayer                     # monolayer | bilayer | multilayer | from_dft
+    material: MoS2                    # layer-1 preset material
+    material2: MoS2                   # layer-2 preset material (bilayer)
+    # point_group: C3v               # optional symmetry override for layer-1
+    # point_group2: C3v              # optional symmetry override for layer-2
+    twist_zero_reference: auto        # auto: homo-stacks use i-symmetric phase at twist=0
+    isymmetric_shift_deg: 60.0        # internal shift used when twist_zero_reference applies
+    # overlay_translation2_frac: [0.3333, 0.6667]  # optional in-plane layer-2 lattice shift (top-view overlay)
+    # Optional χ3 overrides (symmetry-allowed families):
+    # chi3_xxxx: 1.0
+    # chi3_xxyy: 0.3
+    # chi3_xxzz: 0.3
+    # chi3_zzxx: 0.3
+    # chi3_zzzz: 1.0
+    twist_range: [0, 60, 10]          # [start, stop, step] in degrees
+
+  dielectric:
+    eps_para: 16.52                   # in-plane dielectric screening for EFISH
+    eps_perp: 10.08                   # out-of-plane dielectric screening for EFISH
+
+  N_s: 0.01                           # molecular surface density (molecules / Ang^2)
+  omega_eV: 0.0                       # probe photon energy (eV), 0 = static limit
+  gamma_eV: 0.05                      # molecular linewidth (eV)
+  gamma_CT_eV: 0.10                   # CT linewidth (eV)
+
+  use_sos: false                      # true -> build full SOS beta from Octopus Casida data
+  include_efish: true                 # set false to suppress EFISH from permanent dipoles
+  sos_max_states: null                # optional cap on SOS states (top by oscillator strength)
+  jobs: 1                             # parallel workers for chi2 tensor assembly
+  progress: true                      # show progress bar while assembling chi2 tensors
+  verbosity_output: 1                 # output verbosity: 1=compact, 2=normal, 3=detailed
+  system_select: null                 # optional wildcard include filter, e.g. perylene_*_F-F*
+  system_exclude: null                # optional wildcard exclude filter, scalar or list
+  channels: [pp, ps, sp, ss]          # SHG channels to plot
+  twist_channel: [pp]                 # channel(s) for global twist scan: scalar or list ([] disables twist scans)
+  n_phi: 360                          # azimuthal sampling points for polar plots
+  normalise_polar: false              # false -> keep absolute (unnormalized) polar intensity
+  log_violin: false                   # true -> logarithmic y-axis for violin plots
+  orientation_average_plot: false     # also plot global orientation-averaged SHG polar per system
+  orientation_average_method: dataset # dataset | random_euler
+  orientation_average_samples: 1000   # random_euler Monte Carlo samples
+  orientation_average_rng_seed: null  # optional RNG seed for random_euler
+  orientation_average_theta_max_deg: 180.0  # random-euler theta range [0, theta_max]
+  twist_polar_plot: true              # if twist scan exists: per-system polar plots colored by twist
+  theta_scan_plot: true               # enable theta-scan polar outputs
+  plot_scan_per_system: true          # true: per-system scan plots (theta/twist); false: aggregated scans only in outdir
+  theta_scan_phis_deg: [0, 45, 90]    # fixed molecular azimuth values (deg)
+  theta_scan_range_deg: [0, 90]       # tilt scan interval (deg): 0=flat, 90=vertical
+  theta_scan_points: 19               # number of sampled theta values for the scan
+  synthetic_tilt: false               # fast PP diagnostic: rotate reference beta/mu over tilt.angles_deg
+  synthetic_tilt_mode: fill_missing   # fill_missing | reference | mirror_negative
+  synthetic_tilt_reference_deg: 0     # reference descriptor row in input convention (0=flat)
+  synthetic_tilt_match_tol_deg: 1.0e-6 # angle match tolerance for existing real rows
+  tilt:
+    angles_deg: {start: -90, stop: 90, step: 10}  # synthetic tilt scan, same shape as workflow tilt
+  lattice_overlay: true               # draw faint substrate-lattice guide on polar plots
+  lattice_overlay_kind: auto          # auto | hex | square | none
+  lattice_overlay_alpha: 0.10         # transparency of lattice guide lines
+  lattice_overlay_color: "#6f6f6f"    # lattice guide color (hex/name)
+  show_substrate_reference: true      # overlay substrate chi2 (layers + total) on hybrid polar plots
+  plot_style: light                   # light | dark | matplotlib style name
+  colorcode: viridis                  # main colormap for scan/polar figures
+  dipole_colorcode: plasma            # colormap for dipole/scatter |mu|-coded figures
+  shared_polar_scale: true            # enforce shared radial scale across channel polar plots
+  polar_grid_plot: false              # also save grouped multipanel channel-polar figures
+  dipole_scan_plot: false             # cross-system dipole-aligned scan (requires >=1 system)
+  dipole_scan_theta_deg: [0, 45, 90]  # tilt angles (deg) for dipole scan
+  dipole_scatter_plot: false          # scatter: tilt/max-SHG and |mu0|/max-SHG
+  violin_mu_group_tol_pct: 1.0        # dipole grouping tolerance (%) for violin point colors
+  violin_marker_size_dpi: 14.0        # scatter marker size for violin points
+
+  save_database: false                # true -> write ndjson seed database
+  db_path: screening.ndjson           # ndjson database output path

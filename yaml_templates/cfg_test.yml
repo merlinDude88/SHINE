@@ -186,11 +186,12 @@ chi2:
                                       # Run post-hoc with: shine chi2 run cfg.yml
 
   substrate:
-    type: monolayer                   # monolayer | bilayer | from_dft
+    type: monolayer                   # monolayer | bilayer | external_data
     material: MoS2                    # MoS2 | WSe2 | hBN | weak
     # Legacy aliases still accepted: type: preset + name: MoS2
-    # For type=from_dft: path to substrate KS data
-    # dft_path: /path/to/MoS2_gs/
+    # For type=external_data: path to external substrate response data
+    # external_path: /path/to/SHG_data_MoS2/Monolayer
+    # format: wannier90_shg
 
   dielectric:
     eps_para: 16.52                   # In-plane ε (from LayerPCM block above)

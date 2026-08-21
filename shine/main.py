@@ -108,6 +108,91 @@ def _build_parser():
     cplot.add_argument("-V", "--verbose-level", type=int, choices=[1, 2, 3], default=None,
                        help="Verbosity: 1=compact, 2=normal, 3=detailed.")
 
+    # analysis
+    a = sub.add_parser("analysis", help="Reusable post-processing analysis utilities.")
+    asub = a.add_subparsers(dest="acmd")
+
+    cas = asub.add_parser(
+        "casida-descriptors",
+        help="Extract Casida/TDDFT descriptors, spectra, and SOS-pair tables.",
+    )
+    cas.add_argument("folders", nargs="+",
+                     help="Calculation folders containing casida/casida.")
+    cas.add_argument("--labels", nargs="*",
+                     help="Optional system labels, one per folder.")
+    cas.add_argument("--outdir", default="casida_analysis",
+                     help="Output directory for descriptor CSVs and plots.")
+    cas.add_argument("--top-n", type=int, default=10,
+                     help="Number of dominant states to write per system.")
+    cas.add_argument("--composition-threshold", type=float, default=0.10,
+                     help="Minimum KS-transition weight printed in compositions.")
+    cas.add_argument("--f-thresh", type=float, default=1.0e-3,
+                     help="Oscillator-strength threshold for bright SOS states.")
+    cas.add_argument("--rank-by", choices=["sos", "osc", "mu_mag", "osc_over_energy2"],
+                     default="sos",
+                     help="Criterion used to choose the dominant-state table.")
+    cas.add_argument("--omega-eV", type=float, default=0.0,
+                     help="Photon energy used in the SOS participation denominator.")
+    cas.add_argument("--gamma-eV", type=float, default=0.05,
+                     help="Broadening used in the SOS participation denominator.")
+    cas.add_argument("--sigma-eV", type=float, default=0.10,
+                     help="Gaussian broadening for absorption spectra.")
+    cas.add_argument("--no-plots", action="store_true",
+                     help="Write tables only.")
+    cas.add_argument("--dpi", type=int, default=200,
+                     help="Figure DPI.")
+
+    ch = asub.add_parser(
+        "channel-tilt",
+        help="Plot channel-resolved max SHG versus tilt from summaries or configs.",
+    )
+    ch.add_argument("summary_csv", nargs="+",
+                    help="One or more chi2_summary.csv files, or YAML configs with --from-config.")
+    ch.add_argument("--from-config", action="store_true",
+                    help="Treat inputs as YAML configs and rerun chi2 for true azimuthal maxima.")
+    ch.add_argument("--labels", nargs="*",
+                    help="Optional run labels for --from-config mode.")
+    ch.add_argument("--outdir", default="channel_tilt_analysis",
+                    help="Output directory for tidy CSVs and plots.")
+    ch.add_argument("--channels", nargs="+",
+                    default=["pp", "ps", "sp", "ss", "pz", "sz", "zp", "zs", "zz"],
+                    help="Polarization channels to include.")
+    ch.add_argument("--theta-is-tilt", action="store_true",
+                    help="Treat a theta column as the tilt angle itself; default uses 90-theta.")
+    ch.add_argument("--interpolate", choices=["none", "linear", "cubic"], default="none",
+                    help="Optional interpolation for plotted curves.")
+    ch.add_argument("--interpolation-points", type=int, default=181,
+                    help="Number of interpolated points.")
+    ch.add_argument("--n-phi", type=int, default=None,
+                    help="Azimuth samples used in --from-config mode.")
+    ch.add_argument("--title", default=None,
+                    help="Optional common plot title.")
+    ch.add_argument("--no-plots", action="store_true",
+                    help="Write tidy CSVs only.")
+    ch.add_argument("--dpi", type=int, default=200,
+                    help="Figure DPI.")
+
+    sen = asub.add_parser(
+        "substrate-sensitivity",
+        help="Re-run chi2 while scaling substrate chi2/chi3 tensor components.",
+    )
+    sen.add_argument("config",
+                     help="Post-processing YAML config.")
+    sen.add_argument("--outdir", default="substrate_sensitivity",
+                     help="Output directory for scaled runs and summary plots.")
+    sen.add_argument("--factors", nargs="+", type=float, default=[0.5, 1.0, 2.0],
+                     help="Substrate tensor scaling factors.")
+    sen.add_argument("--channels", nargs="+", default=None,
+                     help="Optional channel list; defaults to chi2.channels.")
+    sen.add_argument("--n-phi", type=int, default=None,
+                     help="Azimuth samples used for max-over-azimuth extraction.")
+    sen.add_argument("--keep-pipeline-plots", action="store_true",
+                     help="Keep normal chi2 plots for every scaled run.")
+    sen.add_argument("--no-summary-plot", action="store_true",
+                     help="Write CSVs only.")
+    sen.add_argument("--dpi", type=int, default=200,
+                     help="Figure DPI.")
+
     # util
     u = sub.add_parser("util", help="Standalone utilities.")
     usub = u.add_subparsers(dest="ucmd")
@@ -208,6 +293,98 @@ def main():
         elif args.ucmd == "symdet":    run_symdet(args)
         else: ap.error("util: specify remove-dupl or symdet")
         return
+
+    if args.cmd == "analysis":
+        if args.acmd == "casida-descriptors":
+            from .analysis.casida import run_casida_descriptors
+
+            labels = args.labels if args.labels else None
+            paths = run_casida_descriptors(
+                args.folders,
+                labels=labels,
+                outdir=args.outdir,
+                top_n=int(args.top_n),
+                composition_threshold=float(args.composition_threshold),
+                f_thresh=float(args.f_thresh),
+                rank_by=str(args.rank_by),
+                omega_eV=float(args.omega_eV),
+                gamma_eV=float(args.gamma_eV),
+                sigma_eV=float(args.sigma_eV),
+                make_plots=not bool(args.no_plots),
+                dpi=int(args.dpi),
+            )
+            print(f"[OK] Casida descriptor tables -> {args.outdir}")
+            for key, value in paths.items():
+                if key == "plots":
+                    for path in value:
+                        print(f"  plot: {path}")
+                else:
+                    print(f"  {key}: {value}")
+            return
+        if args.acmd == "channel-tilt":
+            from .analysis.tilt_plots import run_channel_tilt_from_config, run_channel_tilt_plot
+
+            if bool(args.from_config):
+                cfgs = [load_yaml(path) for path in args.summary_csv]
+                labels = args.labels if args.labels else None
+                paths = run_channel_tilt_from_config(
+                    cfgs,
+                    labels=labels,
+                    outdir=args.outdir,
+                    channels=args.channels,
+                    n_phi=args.n_phi,
+                    interpolate=str(args.interpolate),
+                    interpolation_points=int(args.interpolation_points),
+                    title=args.title,
+                    make_plots=not bool(args.no_plots),
+                    dpi=int(args.dpi),
+                )
+            else:
+                paths = run_channel_tilt_plot(
+                    args.summary_csv,
+                    outdir=args.outdir,
+                    channels=args.channels,
+                    theta_is_polar=not bool(args.theta_is_tilt),
+                    interpolate=str(args.interpolate),
+                    interpolation_points=int(args.interpolation_points),
+                    title=args.title,
+                    make_plots=not bool(args.no_plots),
+                    dpi=int(args.dpi),
+                )
+            print(f"[OK] channel-vs-tilt analysis -> {args.outdir}")
+            for key, value in paths.items():
+                if key == "plots":
+                    for path in value:
+                        print(f"  plot: {path}")
+                elif key == "run_dirs":
+                    for path in value:
+                        print(f"  run: {path}")
+                else:
+                    print(f"  {key}: {value}")
+            return
+        if args.acmd == "substrate-sensitivity":
+            from .analysis.sensitivity import run_substrate_sensitivity
+
+            cfg = load_yaml(args.config)
+            paths = run_substrate_sensitivity(
+                cfg,
+                outdir=args.outdir,
+                factors=args.factors,
+                channels=args.channels,
+                n_phi=args.n_phi,
+                disable_pipeline_plots=not bool(args.keep_pipeline_plots),
+                make_plot=not bool(args.no_summary_plot),
+                dpi=int(args.dpi),
+            )
+            print(f"[OK] substrate sensitivity analysis -> {args.outdir}")
+            for key, value in paths.items():
+                if key == "run_dirs":
+                    for path in value:
+                        print(f"  run: {path}")
+                else:
+                    print(f"  {key}: {value}")
+            return
+        ap.error("analysis: specify casida-descriptors, channel-tilt, or substrate-sensitivity")
 
     cfg_path = _resolve_config(args)
     if not cfg_path:

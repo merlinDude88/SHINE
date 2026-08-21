@@ -10,7 +10,7 @@ Ordered from simplest to most advanced:
 3. `03_pp_multilayer_pointgroups.yaml`
    - Multilayer stack with per-layer material/symmetry/twist
 4. `04_pp_from_dft_substrate.yaml`
-   - Substrate chi2/chi3 read from external DFT SOS bundle (`from_dft`)
+   - Substrate chi2/chi3 read from external SOS bundles or direct Wannier90 SHG tables (`external_data`; filename kept for compatibility)
 
 Run with:
 

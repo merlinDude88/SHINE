@@ -8,7 +8,12 @@ import numpy as np
 import pytest
 
 from shine.chi2 import substrate, tensor
-from shine.chi2.substrate import MonolayerChi2, BilayerChi2
+from shine.chi2.substrate import (
+    MonolayerChi2,
+    BilayerChi2,
+    ExternalSubstrateData,
+    from_config as substrate_from_config,
+)
 
 
 def test_mos2_monolayer_pp_forbidden_by_c3v():
@@ -73,3 +78,52 @@ def test_include_efish_flag_disables_dipole_chi3_term():
 
     assert np.linalg.norm(efish) > 0.0
     assert np.allclose(with_efish - without_efish, efish)
+
+
+def test_wannier90_shg_tables_load_as_external_substrate(tmp_path):
+    """Direct Wannier90 SHG files should become a complex substrate chi2 tensor.
+
+    The files provide energy, Re[chi2], Im[chi2].  SHINE interpolates at the
+    requested probe energy and symmetrizes the last two indices because the
+    two input photons are degenerate.
+    """
+    (tmp_path / "wannier90-shg_xxy.dat").write_text(
+        "0.0 0.0 0.0\n"
+        "2.0 10.0 2.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "wannier90-shg_yxx.dat").write_text(
+        "0.0 2.0 0.0\n"
+        "2.0 4.0 1.0\n",
+        encoding="utf-8",
+    )
+
+    with pytest.warns(UserWarning, match="no substrate chi3 data"):
+        sub = ExternalSubstrateData(
+            external_path=str(tmp_path),
+            format="wannier90_shg",
+            omega_eV=1.0,
+            point_group="D3h",
+        )
+
+    assert sub.chi2[0, 0, 1] == pytest.approx(5.0 + 1.0j)
+    assert sub.chi2[0, 1, 0] == pytest.approx(5.0 + 1.0j)
+    assert sub.chi2[1, 0, 0] == pytest.approx(3.0 + 0.5j)
+    assert np.linalg.norm(sub.chi3) == pytest.approx(0.0)
+
+    cfg_sub = substrate_from_config({
+        "chi2": {
+            "omega_eV": 1.0,
+            "substrate": {
+                "type": "external_data",
+                "external_path": str(tmp_path),
+                "format": "wannier90_shg",
+                "point_group": "D3h",
+                "chi3_xxxx": 1.0,
+                "chi3_xxyy": 0.3,
+            },
+        }
+    })
+    assert isinstance(cfg_sub, ExternalSubstrateData)
+    assert cfg_sub.chi2[0, 0, 1] == pytest.approx(5.0 + 1.0j)
+    assert cfg_sub.chi3[0, 0, 0, 0] == pytest.approx(1.0)

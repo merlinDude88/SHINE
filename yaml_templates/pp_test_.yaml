@@ -20,7 +20,7 @@ chi2:
   show_substrate_reference: false   # false to hide substrate chi2_sub overlays
 
   substrate:
-    type: bilayer  # monolayer | bilayer | multilayer | from_dft
+    type: bilayer  # monolayer | bilayer | multilayer | external_data
     twist_zero_reference: none
     material: MoS2
     point_group: D3h

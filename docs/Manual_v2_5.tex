@@ -153,7 +153,8 @@ third-rank polar tensor components to vanish.
 \textbf{From DFT}: $\chiML$ can be parametrised from experimental SHG
 measurements of the bare monolayer.  For MoS$_2$, the canonical value is
 $\chi^{(2)}_{yyy}\approx 200$\,pm/V at $\lambda=800$\,nm.
-Alternatively, when substrate GS data is available (Section~\ref{sec:substrate_dft}),
+Alternatively, when external substrate-response data are available
+(Section~\ref{sec:substrate_external_data}),
 $\chiML$ can be computed ab initio from the substrate's KS Bloch states.
 
 \subsection{TMDC symmetry analysis and SHG angle conventions}
@@ -596,12 +597,13 @@ changing any other part of the calculation.  When \texttt{enabled:~false},
 $\chiint=0$ and the model is entirely self-contained from isolated-molecule
 DFT calculations + LayerPCM (no full hybrid simulation needed).
 
-\subsection{Substrate $\chi^{(2)}$ and $\chi^{(3)}$ from DFT band structure}
-\label{sec:substrate_dft}
+\subsection{Substrate $\chi^{(2)}$ and $\chi^{(3)}$ from external data}
+\label{sec:substrate_external_data}
 
-As an alternative to the parametric presets, when external substrate
-band-structure data and optical matrix elements are available, the class
-\texttt{SubstrateFromDFT} can compute $\chiML$ and $\chithree$ from a
+As an alternative to the parametric presets, external substrate-response data
+can be used through the \texttt{external\_data} substrate mode. Two input
+modes are supported. If substrate band-structure data and optical matrix
+elements are available, SHINE can compute $\chiML$ and $\chithree$ from a
 sum-over-states (SOS) reconstruction:
 
 \begin{enumerate}[itemsep=2pt]
@@ -617,21 +619,53 @@ sum-over-states (SOS) reconstruction:
 \begin{lstlisting}
 chi2:
   substrate:
-    type: from_dft
-    dft_path: /path/to/MoS2_gs/
-    code: quantum_espresso        # or 'yambo', 'octopus'
+    type: external_data
+    external_path: /path/to/substrate_sos.npz
+    format: external_sos_npz
     k_grid: [12, 12, 1]          # BZ sampling for chi integration
     broadening_eV: 0.05
 \end{lstlisting}
 
-This replaces the parametric $\chiML$/$\chithree$ block with substrate tensors
-derived from external DFT data.
-Implementation is in \texttt{chi2.substrate.SubstrateFromDFT} and currently
-supports external SOS bundles (recommended: \texttt{.npz} with
+Alternatively, if a code has already produced frequency-dependent SHG tensor
+components, SHINE can read them directly. The current direct-table reader
+supports Wannier90-style files named \texttt{wannier90-shg\_abc.dat}. For each
+file only the first three columns are read:
+\begin{enumerate}[itemsep=2pt]
+  \item photon/probe energy $\hbar\omega$ in eV,
+  \item $\mathrm{Re}[\chi^{(2)}_{abc}(-2\omega;\omega,\omega)]$ in pm/V,
+  \item $\mathrm{Im}[\chi^{(2)}_{abc}(-2\omega;\omega,\omega)]$ in pm/V.
+\end{enumerate}
+The complex tensor is interpolated at \texttt{chi2.omega\_eV}. Since the two
+input photons are degenerate, SHINE symmetrizes the last two tensor indices
+(\texttt{abc} and \texttt{acb}) when only one of the pair is tabulated.
+
+\begin{lstlisting}
+chi2:
+  substrate:
+    type: external_data
+    external_path: /path/to/SHG_data_MoS2/Monolayer
+    format: wannier90_shg
+    point_group: D3h
+    chi2_scale: 1.0
+    chi3_xxxx: 1.0        # optional chi3 fallback for EFISH
+    chi3_xxyy: 0.3
+    chi3_xxzz: 0.3
+    chi3_zzxx: 0.3
+    chi3_zzzz: 1.0
+\end{lstlisting}
+
+This replaces the parametric $\chiML$ block with substrate tensors derived
+from external data. Direct Wannier90 SHG tables provide $\chiML$ only; if the
+EFISH term is needed, provide \texttt{chi3\_*} fallback components or a future
+external $\chithree$ dataset. Otherwise set \texttt{include\_efish: false}.
+Implementation is in \texttt{chi2.substrate.ExternalSubstrateData} and
+currently supports both direct Wannier90 SHG tables and external SOS bundles
+(recommended: \texttt{.npz} with
 \texttt{energies\_eV}, \texttt{occupations}, \texttt{mu\_x/y/z}, optional
 \texttt{k\_weights} and \texttt{inversion\_symmetric} metadata).
-If required DFT data is missing or invalid, the code automatically falls back
-to the preset substrate model.
+If required external data are missing or invalid, the code automatically falls back
+to the preset substrate model. The older \texttt{type: from\_dft} and
+\texttt{code:} keys are retained as compatibility aliases.
 
 \subsection{Absolute units, physical calibration and enhancement factor}
 \label{sec:units}
@@ -1407,9 +1441,9 @@ octopus:
 chi2:
   outdir: chi2_results
 
-  # Substrate (preset, multilayer, or from external DFT bundle)
+  # Substrate (preset, multilayer, or external data)
   substrate:
-    type: bilayer                # monolayer | bilayer | multilayer | from_dft
+    type: bilayer                # monolayer | bilayer | multilayer | external_data
     material: MoS2               # layer 1 (preset name)
     material2: MoS2              # layer 2 for bilayer
     point_group: D3h              # optional symmetry override (e.g. C3v/C6v/D3h/D3d/D6h/...)
@@ -1432,9 +1466,12 @@ chi2:
     #   - {material: MoS2, orientation_deg: 0.0, twist_deg: 0.0}
     #   - {material: WSe2, orientation_deg: 0.0, twist_range: [0, 60, 5]}
     # scan_layer: 2
-    # from_dft example:
-    # type: from_dft
-    # dft_path: /path/to/substrate_sos.npz
+    # external_data example:
+    # type: external_data
+    # external_path: /path/to/substrate_sos.npz
+    # or: external_path: /path/to/SHG_data_MoS2/Monolayer  # Wannier90 shg tables
+    # format: wannier90_shg
+    # chi2_scale: 1.0
     # inversion_symmetric: false
 
   # EFISH dielectric screening (if omitted, falls back to LayerPCM first layer)

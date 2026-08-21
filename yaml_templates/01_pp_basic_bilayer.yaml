@@ -14,7 +14,7 @@ chi2:
   outdir: /path/to/output/chi2_basic
 
   substrate:
-    type: bilayer                 # monolayer | bilayer | multilayer | from_dft
+    type: bilayer                 # monolayer | bilayer | multilayer | external_data
     material: MoS2
     material2: MoS2
     twist_zero_reference: auto    # auto -> homo stacks use i-symmetric reference at twist=0

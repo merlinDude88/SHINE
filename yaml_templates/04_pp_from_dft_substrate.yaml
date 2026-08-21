@@ -1,4 +1,4 @@
-# Template 4 (expert): substrate response from external DFT SOS bundle.
+# Template 4 (expert): substrate response from external data.
 # Complexity: expert.
 
 gaussian:
@@ -12,17 +12,36 @@ octopus:
   casida_dir: /path/to/octopus_wf/casida
 
 chi2:
-  outdir: /path/to/output/chi2_from_dft
+  outdir: /path/to/output/chi2_external_data
 
   substrate:
-    type: from_dft
-    dft_path: /path/to/substrate_sos.npz   # or directory containing one of known npz names
-    code: external
+    type: external_data
+    # Option A: direct Wannier90 SHG tables, e.g. wannier90-shg_yyy.dat.
+    # Each file must contain at least:
+    #   column 1 = hbar*omega, photon/probe energy (eV)
+    #   column 2 = Re[chi2_abc(-2w;w,w)] (pm/V)
+    #   column 3 = Im[chi2_abc(-2w;w,w)] (pm/V)
+    # SHINE reads only these first three columns and interpolates at chi2.omega_eV.
+    external_path: /path/to/SHG_data_MoS2/Monolayer
+    format: wannier90_shg
+    point_group: D3h                        # optional, used for labels/lattice overlays
+    chi2_scale: 1.0                         # optional unit/rescaling factor for chi2
+
+    # Option B: SOS bundle, either a .npz file or a directory containing one.
+    # external_path: /path/to/substrate_sos.npz
+    # format: external_sos_npz
     k_grid: [12, 12, 1]
     broadening_eV: 0.05
     inversion_symmetric: false             # if true, substrate chi2 is forced to zero
     orientation_deg: 0.0
-    fallback_material: MoS2                # used if from_dft loading fails
+    # Direct chi2 tables do not contain chi3. If EFISH should be included,
+    # provide a fallback substrate chi3 model here, or set include_efish: false.
+    chi3_xxxx: 1.0
+    chi3_xxyy: 0.3
+    chi3_xxzz: 0.3
+    chi3_zzxx: 0.3
+    chi3_zzzz: 1.0
+    fallback_material: MoS2                # used if external-data loading fails
 
   dielectric:
     eps_para: 16.52

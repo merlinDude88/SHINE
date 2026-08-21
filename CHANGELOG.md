@@ -2,6 +2,24 @@
 
 Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
 
+## Unreleased
+
+- Added reusable `shine analysis` commands for paper-style post-processing
+  without hard-coding paper paths: `casida-descriptors` extracts Casida/TDDFT
+  state tables, absorption spectra, KS compositions, and SOS-pair descriptors;
+  `channel-tilt` plots channel-resolved max SHG versus tilt from
+  `chi2_summary.csv` or reruns YAML configs for true azimuthal maxima;
+  `substrate-sensitivity` reruns the chi2 model while scaling all substrate
+  `chi2_*`/`chi3_*` components to test trend robustness.
+- Added direct external-substrate chi2 input for Wannier90 SHG tables:
+  directories containing `wannier90-shg_abc.dat` files are now accepted by
+  `chi2.substrate.type=external_data` with `format=wannier90_shg`. SHINE reads
+  only the first three columns (photon energy in eV, Re[chi2] in pm/V,
+  Im[chi2] in pm/V), interpolates the complex tensor at `chi2.omega_eV`, and
+  symmetrizes the last two indices for degenerate SHG input photons. Direct
+  chi2 tables can be combined with optional `chi3_*` fallback components for
+  EFISH. Legacy `type=from_dft` and `code=` spellings remain accepted aliases.
+
 ## v1 — 0.1.0 — initial refactor
 
 - Renamed the package from `workflow_pkg`/`NOA_v2_6_pkg` to `shine` (SHG

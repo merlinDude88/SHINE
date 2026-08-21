@@ -44,6 +44,12 @@ shine chi2 run pp.yml
 # Replot from an existing chi2_summary.csv.
 shine chi2 plot pp.yml
 
+# Reusable analysis utilities.
+shine analysis casida-descriptors calc1/ calc2/ --labels SA-F4 LA-F4 --outdir tddft_analysis
+shine analysis channel-tilt chi2_results/chi2_summary.csv --interpolate cubic
+shine analysis channel-tilt pp.yml --from-config --labels D3d --interpolate cubic
+shine analysis substrate-sensitivity pp.yml --factors 0.5 1.0 2.0 --outdir robustness
+
 # Standalone utilities.
 shine util remove-dupl --src new/ --ref ref/ --ext .xyz --recursive --dry-run
 shine util symdet structure.xyz --tol 0.20 --print-ops
@@ -68,6 +74,7 @@ shine/
 |   `-- octopus/        Octopus + LayerPCM workflow generation, post-processing, plotting
 |-- chi2/               Descriptor harmonization, tensor algebra, substrate models,
 |                       chi2_eff pipeline orchestration, SHG plotting
+|-- analysis/           Reusable Casida, tilt-scan, and substrate-sensitivity tools
 |-- database/           ndjson seed database
 `-- utils/              Small standalone helpers (duplicate-structure removal)
 
@@ -158,6 +165,37 @@ or `octopus` at a time; `static_dir`/`casida_dir` under `octopus` are only
 needed when `chi2.use_sos: true`. Set `chi2.include_efish: false` when a
 system should exclude the EFISH term, for example a nominally non-dipolar
 pristine molecule whose raw geometry gives a small numerical dipole.
+
+For substrate responses from other codes, set
+`chi2.substrate.type: external_data` and select the file/code convention with
+`format`, for example `format: wannier90_shg`. SHINE can read either an
+external SOS `.npz` bundle or direct Wannier90-style SHG tables named
+`wannier90-shg_abc.dat`. For these `.dat` files, only the first three columns
+are read: photon energy in eV, `Re[chi2_abc]` in pm/V, and `Im[chi2_abc]` in
+pm/V. The complex substrate tensor is interpolated at `chi2.omega_eV` and
+replaces the parametric point-group substrate chi2. Direct SHG tables do not
+contain chi3; provide `chi3_*` fallback components or set
+`include_efish: false` if EFISH should not be evaluated. The older
+`type: from_dft` and `code:` keys are still accepted as compatibility aliases.
+
+## Reusable analysis utilities
+
+The `shine analysis` subcommands collect the general post-processing tools
+that are useful beyond a single paper:
+
+- `shine analysis casida-descriptors`: reads Octopus `casida/` and, when
+  available, `static/ks_me_multipoles.{1,2,3}`. It writes Casida state
+  tables, compact dominant-state descriptors, broadened absorption spectra,
+  and SOS-pair contribution tables/heatmaps for the molecular beta
+  reconstruction.
+- `shine analysis channel-tilt`: reads one or more `chi2_summary.csv` files,
+  or reruns YAML configs with `--from-config`, and writes channel-resolved
+  max-SHG-vs-tilt CSVs/plots. CSV mode maximizes over rows available at the
+  same molecule, tilt, and channel; `--from-config` mode computes the true
+  maximum over azimuth from the in-memory `chi2_eff` tensors.
+- `shine analysis substrate-sensitivity`: reruns the chi2 model while scaling
+  all numeric `chi2_*` and `chi3_*` substrate parameters by selected factors,
+  then writes channel-resolved and endpoint robustness summaries.
 
 ## Testing
 

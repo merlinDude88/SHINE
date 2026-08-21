@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Optional, Union
 import warnings
@@ -554,11 +555,181 @@ def _centrosymmetric_from_meta(meta: dict[str, Any]) -> Optional[bool]:
     return None
 
 
-class SubstrateFromDFT:
-    """Compute substrate χ²/χ³ tensors from external bandstructure + matrix elements.
+_WANNIER90_SHG_RE = re.compile(r"shg[_-]?([xyzXYZ]{3})\.dat$")
+_AXIS_TO_INDEX = {"x": 0, "y": 1, "z": 2}
 
-    Expected input (recommended): a `.npz` bundle containing
+
+def _read_metadata_json(root: Path) -> dict[str, Any]:
+    meta_path = root / "metadata.json"
+    if not meta_path.exists():
+        return {}
+    try:
+        return json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        warnings.warn(f"Could not parse {meta_path}: {exc}")
+        return {}
+
+
+def _component_from_wannier90_shg_name(path: Path) -> Optional[str]:
+    match = _WANNIER90_SHG_RE.search(path.name)
+    if not match:
+        return None
+    return match.group(1).lower()
+
+
+_EXTERNAL_FORMAT_ALIASES = {
+    "": "auto",
+    "auto": "auto",
+    "external": "auto",
+    "external_data": "auto",
+    "ext_data": "auto",
+    "ab_initio": "auto",
+    "wannier90": "wannier90_shg",
+    "wannier90_shg": "wannier90_shg",
+    "w90": "wannier90_shg",
+    "w90_shg": "wannier90_shg",
+    "external_sos_npz": "external_sos_npz",
+    "sos_npz": "external_sos_npz",
+    "substrate_sos_npz": "external_sos_npz",
+    "npz": "external_sos_npz",
+}
+
+
+def _normalize_external_format(format_name: Optional[str]) -> str:
+    key = str(format_name or "auto").strip().lower().replace("-", "_")
+    if key in _EXTERNAL_FORMAT_ALIASES:
+        return _EXTERNAL_FORMAT_ALIASES[key]
+    supported = "auto, wannier90_shg, external_sos_npz"
+    raise ValueError(
+        f"Unsupported external substrate format '{format_name}'. "
+        f"Supported formats are: {supported}."
+    )
+
+
+def _interp_complex(
+    energy_eV: np.ndarray,
+    values: np.ndarray,
+    omega_eV: float,
+    source: Path,
+) -> complex:
+    energy = np.asarray(energy_eV, dtype=float).reshape(-1)
+    vals = np.asarray(values, dtype=complex).reshape(-1)
+    if energy.size == 0:
+        raise ValueError(f"No energy grid in {source}")
+    if energy.size != vals.size:
+        raise ValueError(f"Energy/value length mismatch in {source}")
+
+    order = np.argsort(energy)
+    energy = energy[order]
+    vals = vals[order]
+
+    if energy.size == 1:
+        return complex(vals[0])
+
+    omega = float(omega_eV)
+    emin = float(energy[0])
+    emax = float(energy[-1])
+    if omega < emin or omega > emax:
+        warnings.warn(
+            f"Requested substrate omega_eV={omega:g} is outside the tabulated "
+            f"range [{emin:g}, {emax:g}] in {source}; using endpoint extrapolation."
+        )
+
+    re_val = np.interp(omega, energy, vals.real)
+    im_val = np.interp(omega, energy, vals.imag)
+    return complex(re_val, im_val)
+
+
+def _load_wannier90_shg_payload(
+    root: Path,
+    omega_eV: float,
+    chi2_scale: float = 1.0,
+    single_file: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Load direct Wannier90 SHG tensor tables.
+
+    Files are expected to be named like ``wannier90-shg_abc.dat``.  Only the
+    first three columns are read:
+
+      1. photon/probe energy hbar*omega in eV
+      2. Re[chi^(2)_abc(-2w;w,w)] in pm/V
+      3. Im[chi^(2)_abc(-2w;w,w)] in pm/V
+
+    The last two tensor indices are symmetrized because the two input photons
+    have the same frequency.
+    """
+    if single_file is not None:
+        comp = _component_from_wannier90_shg_name(single_file)
+        paths = [single_file] if comp else []
+    else:
+        paths = [
+            p for p in sorted(root.glob("*shg*.dat"))
+            if _component_from_wannier90_shg_name(p) is not None
+        ]
+    if not paths:
+        return None
+
+    chi2 = np.zeros((3, 3, 3), dtype=complex)
+    filled = np.zeros((3, 3, 3), dtype=bool)
+    loaded_components: list[str] = []
+    energy_grids: dict[str, np.ndarray] = {}
+
+    for path in paths:
+        comp = _component_from_wannier90_shg_name(path)
+        if comp is None:
+            continue
+        try:
+            arr = np.loadtxt(path, comments="#", usecols=(0, 1, 2))
+        except Exception as exc:
+            raise ValueError(f"Could not read Wannier90 SHG file {path}: {exc}") from exc
+        arr = np.atleast_2d(arr)
+        if arr.shape[1] < 3:
+            raise ValueError(
+                f"Wannier90 SHG file {path} must have at least three columns "
+                "(energy_eV, Re chi2, Im chi2)."
+            )
+
+        energy = arr[:, 0]
+        values = chi2_scale * (arr[:, 1] + 1j * arr[:, 2])
+        val = _interp_complex(energy, values, omega_eV, path)
+
+        ia, ib, ic = (_AXIS_TO_INDEX[c] for c in comp)
+        idx = (ia, ib, ic)
+        chi2[idx] = val
+        filled[idx] = True
+
+        # SHG input photons are degenerate, so chi_abc = chi_acb unless both
+        # components are explicitly tabulated.
+        sym_idx = (ia, ic, ib)
+        if not filled[sym_idx]:
+            chi2[sym_idx] = val
+
+        loaded_components.append(comp)
+        energy_grids[comp] = np.asarray(energy, dtype=float)
+
+    return {
+        "chi2_tensor": chi2,
+        "chi2_energy_grids_eV": energy_grids,
+        "chi2_loaded_components": sorted(set(loaded_components)),
+        "chi2_units": "pm/V",
+        "chi2_source": "wannier90_shg",
+        "_direct_chi2_only": True,
+    }
+
+
+class ExternalSubstrateData:
+    """Compute or load substrate χ²/χ³ tensors from external data.
+
+    Supported inputs:
+
+    1. A `.npz` bundle containing
     `energies_eV`, `occupations`, and optical matrix elements `mu_x/mu_y/mu_z`.
+    This route reconstructs chi2/chi3 from an independent-particle SOS model.
+
+    2. A directory containing direct Wannier90 SHG tables named
+    `wannier90-shg_abc.dat`.  Only columns 1-3 are read
+    (energy_eV, Re chi2, Im chi2), and the tensor is interpolated at
+    `omega_eV`.
 
     Supported shapes:
       - energies_eV: (nband,) or (nk, nband)
@@ -570,11 +741,14 @@ class SubstrateFromDFT:
       - `inversion_symmetric` (bool)
       - precomputed `chi2_tensor` (3,3,3) and/or `chi3_tensor` (3,3,3,3)
 
-    If inversion symmetry is detected, χ² is set to zero by symmetry.
+    If inversion symmetry is detected or requested, χ² is set to zero by
+    symmetry.  Direct chi2 table input does not contain chi3; in that case
+    chi3 is zero unless chi3_* fallback components are supplied in the YAML.
     """
 
     NPZ_CANDIDATES = (
         "substrate_sos.npz",
+        "substrate_external_sos.npz",
         "sos_data.npz",
         "bandstructure_optics.npz",
         "substrate_dft_sos.npz",
@@ -582,25 +756,55 @@ class SubstrateFromDFT:
 
     def __init__(
         self,
-        dft_path: str,
+        external_path: Optional[str] = None,
         code: str = "external",
+        format: Optional[str] = None,
         k_grid=None,
         broadening_eV: float = 0.05,
         omega_eV: float = 0.0,
         occupation_threshold: float = 0.5,
         inversion_symmetric: Optional[bool] = None,
         orientation_deg: float = 0.0,
+        point_group: Optional[str] = None,
+        material: Optional[str] = None,
+        chi2_scale: float = 1.0,
+        chi3_scale: float = 1.0,
+        chi3_fallback: Optional[dict[str, Any]] = None,
+        dft_path: Optional[str] = None,
     ):
-        self.dft_path = str(dft_path)
-        self.code = code
+        resolved_path = external_path if external_path is not None else dft_path
+        if resolved_path is None:
+            raise ValueError("ExternalSubstrateData requires external_path (or legacy dft_path).")
+        self.external_path = str(resolved_path)
+        self.dft_path = self.external_path  # backward-compatible public attribute
+        self.format = _normalize_external_format(format or code or "auto")
+        self.code = self.format  # backward-compatible public attribute
         self.k_grid = k_grid or [12, 12, 1]
         self.broadening_eV = float(broadening_eV)
         self.omega_eV = float(omega_eV)
         self.occupation_threshold = float(occupation_threshold)
         self.inversion_symmetric = inversion_symmetric
         self.orientation_deg = float(orientation_deg)
+        self.material = str(material or "external")
+        self.point_group = str(point_group or "external").upper()
+        self.chi2_scale = float(chi2_scale)
+        self.chi3_scale = float(chi3_scale)
+        self.chi3_fallback = dict(chi3_fallback or {})
+        self.loaded_components: list[str] = []
 
-        payload, meta = self._load_payload(Path(self.dft_path))
+        payload, meta = self._load_payload(
+            Path(self.external_path),
+            data_format=self.format,
+            omega_eV=self.omega_eV,
+            chi2_scale=self.chi2_scale,
+        )
+        if point_group is None:
+            self.point_group = str(
+                _first_present(meta, ("point_group", "pointgroup", "symmetry"), self.point_group)
+            ).upper()
+        if material is None:
+            self.material = str(_first_present(meta, ("material", "name"), self.material))
+        self.loaded_components = list(payload.get("chi2_loaded_components", []))
         self._chi2, self._chi3 = self._compute_tensors(payload, meta)
 
         if self.orientation_deg != 0.0:
@@ -609,34 +813,74 @@ class SubstrateFromDFT:
             self._chi3 = rotate_chi3(self._chi3, R)
 
     @staticmethod
-    def _load_payload(dft_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-        if dft_path.is_file():
-            if dft_path.suffix.lower() != ".npz":
-                raise ValueError(
-                    f"Unsupported DFT bundle format: {dft_path}. "
-                    "Use a .npz file or a directory containing one."
+    def _load_payload(
+        data_path: Path,
+        data_format: str = "auto",
+        omega_eV: float = 0.0,
+        chi2_scale: float = 1.0,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        fmt = _normalize_external_format(data_format)
+        allow_wannier = fmt in {"auto", "wannier90_shg"}
+        allow_sos_npz = fmt in {"auto", "external_sos_npz"}
+
+        if data_path.is_file():
+            if data_path.suffix.lower() == ".npz":
+                if not allow_sos_npz:
+                    raise ValueError(f"format={fmt} cannot read SOS .npz file {data_path}")
+                npz_path = data_path
+                root = data_path.parent
+            else:
+                if not allow_wannier:
+                    raise ValueError(f"format={fmt} cannot read direct SHG table {data_path}")
+                root = data_path.parent
+                meta = _read_metadata_json(root)
+                direct = _load_wannier90_shg_payload(
+                    root,
+                    omega_eV=omega_eV,
+                    chi2_scale=chi2_scale,
+                    single_file=data_path,
                 )
-            npz_path = dft_path
-            root = dft_path.parent
-        elif dft_path.is_dir():
-            root = dft_path
+                if direct is not None:
+                    return direct, meta
+                raise ValueError(
+                    f"Unsupported external substrate data format: {data_path}. "
+                    "Use a .npz file, a Wannier90 SHG .dat file, or a directory containing them."
+                )
+        elif data_path.is_dir():
+            root = data_path
+            meta = _read_metadata_json(root)
             npz_path = None
-            for name in SubstrateFromDFT.NPZ_CANDIDATES:
-                cand = root / name
-                if cand.exists():
-                    npz_path = cand
-                    break
-            if npz_path is None:
-                npzs = sorted(root.glob("*.npz"))
-                if len(npzs) == 1:
-                    npz_path = npzs[0]
+            if allow_wannier:
+                direct = _load_wannier90_shg_payload(
+                    root,
+                    omega_eV=omega_eV,
+                    chi2_scale=chi2_scale,
+                )
+                if direct is not None:
+                    return direct, meta
+            if allow_sos_npz:
+                for name in ExternalSubstrateData.NPZ_CANDIDATES:
+                    cand = root / name
+                    if cand.exists():
+                        npz_path = cand
+                        break
+                if npz_path is None:
+                    npzs = sorted(root.glob("*.npz"))
+                    if len(npzs) == 1:
+                        npz_path = npzs[0]
         else:
-            raise FileNotFoundError(f"DFT path not found: {dft_path}")
+            raise FileNotFoundError(f"External substrate data path not found: {data_path}")
 
         if npz_path is None:
+            if allow_wannier and not allow_sos_npz:
+                raise FileNotFoundError(
+                    f"No Wannier90 SHG tables found in {root}. "
+                    "Expected files named wannier90-shg_abc.dat."
+                )
             raise FileNotFoundError(
-                f"No .npz SOS dataset found in {root}. "
-                f"Expected one of: {', '.join(SubstrateFromDFT.NPZ_CANDIDATES)}"
+                f"No external substrate dataset found in {root}. "
+                "Expected Wannier90 SHG tables named wannier90-shg_abc.dat "
+                f"or one of: {', '.join(ExternalSubstrateData.NPZ_CANDIDATES)}"
             )
 
         payload: dict[str, Any] = {}
@@ -644,13 +888,7 @@ class SubstrateFromDFT:
             for k in npz.files:
                 payload[k] = npz[k]
 
-        meta: dict[str, Any] = {}
-        meta_path = root / "metadata.json"
-        if meta_path.exists():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except Exception as exc:
-                warnings.warn(f"Could not parse {meta_path}: {exc}")
+        meta: dict[str, Any] = _read_metadata_json(root)
 
         if "metadata" in payload and hasattr(payload["metadata"], "item"):
             try:
@@ -682,23 +920,52 @@ class SubstrateFromDFT:
             inv_flag = _centrosymmetric_from_meta(meta)
         inv_flag = bool(inv_flag) if inv_flag is not None else False
 
-        if pre_chi2 is not None:
+        if inv_flag:
+            chi2 = np.zeros((3, 3, 3), dtype=complex)
+        elif pre_chi2 is not None:
             chi2 = np.asarray(pre_chi2, dtype=complex)
             if chi2.shape != (3, 3, 3):
                 raise ValueError(f"chi2 tensor must have shape (3,3,3); got {chi2.shape}")
-            chi2 = chi2.real
         else:
-            chi2 = np.zeros((3, 3, 3), dtype=float) if inv_flag else self._chi2_from_sos(payload)
+            chi2 = self._chi2_from_sos(payload)
 
         if pre_chi3 is not None:
             chi3 = np.asarray(pre_chi3, dtype=complex)
             if chi3.shape != (3, 3, 3, 3):
                 raise ValueError(f"chi3 tensor must have shape (3,3,3,3); got {chi3.shape}")
-            chi3 = chi3.real
+            chi3 = chi3 * self.chi3_scale
+        elif bool(payload.get("_direct_chi2_only", False)):
+            chi3 = self._chi3_from_fallback()
         else:
             chi3 = self._chi3_from_sos(payload)
 
         return chi2, chi3
+
+    def _chi3_from_fallback(self) -> np.ndarray:
+        cfg = self.chi3_fallback
+        keys = ("chi3_xxxx", "chi3_xxyy", "chi3_xxzz", "chi3_zzxx", "chi3_zzzz")
+        if not any(k in cfg for k in keys):
+            warnings.warn(
+                "Direct substrate chi2 data were loaded but no substrate chi3 data "
+                "or chi3_* fallback components were provided; EFISH will use chi3=0."
+            )
+            return np.zeros((3, 3, 3, 3), dtype=float)
+
+        pg = str(cfg.get("point_group", self.point_group or "D3h"))
+        if pg.upper() == "EXTERNAL":
+            pg = "D3h"
+        mono = MonolayerChi2(
+            point_group=pg,
+            chi2_yyy=0.0,
+            chi2_zzz=0.0,
+            chi2_zxx=0.0,
+            chi3_xxxx=float(cfg.get("chi3_xxxx", 1.0)),
+            chi3_xxyy=float(cfg.get("chi3_xxyy", 0.3)),
+            chi3_xxzz=cfg.get("chi3_xxzz"),
+            chi3_zzxx=cfg.get("chi3_zzxx"),
+            chi3_zzzz=cfg.get("chi3_zzzz"),
+        )
+        return self.chi3_scale * mono.chi3
 
     def _extract_sos_inputs(self, payload: dict[str, Any]):
         energies = _first_present(payload, ("energies_eV", "band_energies_eV", "energies", "E_eV"))
@@ -876,14 +1143,18 @@ class SubstrateFromDFT:
         return self._chi3.copy()
 
 
-def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, SubstrateFromDFT]:
+# Backward-compatible class name kept for older imports/config discussions.
+SubstrateFromDFT = ExternalSubstrateData
+
+
+def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, ExternalSubstrateData]:
     """Build the substrate object from the *chi2* section of the YAML config.
 
     Expected YAML structure::
 
         chi2:
           substrate:
-            type: monolayer            # monolayer | bilayer
+            type: monolayer            # monolayer | bilayer | multilayer | external_data
             material: MoS2             # preset name
             orientation_deg: 0.0
             # Override individual tensor components:
@@ -898,6 +1169,9 @@ def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, 
             orientation2_deg: 0.0
             twist_deg: 30.0            # fixed twist
             twist_range: [0, 60, 5]    # or scan: [start, stop, step]
+            # External-data extras:
+            external_path: /path/to/SHG_data_MoS2/Monolayer
+            format: wannier90_shg       # or external_sos_npz
     """
     sub_cfg = cfg.get("chi2", {}).get("substrate", {})
     stype = str(sub_cfg.get("type", "monolayer")).lower().strip()
@@ -928,30 +1202,48 @@ def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, 
         ml.overlay_shift_fracs = [(0.0, 0.0)]
         return ml
 
-    if stype in {"from_dft", "dft"}:
-        dft_path = sub_cfg.get("dft_path")
+    external_like = {"external_data", "external", "ext_data", "ab_initio", "from_dft", "dft"}
+    if stype in external_like:
+        data_path = (
+            sub_cfg.get("external_path")
+            or sub_cfg.get("data_path")
+            or sub_cfg.get("dft_path")
+        )
+        data_format = (
+            sub_cfg.get("format")
+            or sub_cfg.get("data_format")
+            or sub_cfg.get("source_format")
+            or sub_cfg.get("code")
+            or "auto"
+        )
         fallback_name = str(sub_cfg.get("fallback_material", mat))
-        if not dft_path:
+        if not data_path:
             warnings.warn(
-                "chi2.substrate.type=from_dft but no dft_path provided. "
+                f"chi2.substrate.type={stype} but no external_path/data_path/dft_path provided. "
                 f"Falling back to preset substrate '{fallback_name}'."
             )
             return get_substrate(fallback_name, orientation_deg=ori, **overrides)
 
         try:
-            return SubstrateFromDFT(
-                dft_path=str(dft_path),
-                code=str(sub_cfg.get("code", "external")),
+            return ExternalSubstrateData(
+                external_path=str(data_path),
+                code=str(data_format),
+                format=str(data_format),
                 k_grid=sub_cfg.get("k_grid", [12, 12, 1]),
                 broadening_eV=float(sub_cfg.get("broadening_eV", 0.05)),
                 omega_eV=float(cfg.get("chi2", {}).get("omega_eV", 0.0)),
                 occupation_threshold=float(sub_cfg.get("occupation_threshold", 0.5)),
                 inversion_symmetric=sub_cfg.get("inversion_symmetric"),
                 orientation_deg=ori,
+                point_group=sub_cfg.get("point_group"),
+                material=mat,
+                chi2_scale=float(sub_cfg.get("chi2_scale", 1.0)),
+                chi3_scale=float(sub_cfg.get("chi3_scale", 1.0)),
+                chi3_fallback=sub_cfg,
             )
         except Exception as exc:
             warnings.warn(
-                f"Could not build SubstrateFromDFT ({exc}). "
+                f"Could not build external substrate data ({exc}). "
                 f"Falling back to preset substrate '{fallback_name}'."
             )
             return get_substrate(fallback_name, orientation_deg=ori, **overrides)

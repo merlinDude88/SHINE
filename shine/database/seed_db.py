@@ -13,7 +13,7 @@ Schema (one JSON object per entry):
   - beta_mol:   list[27]  (flattened (3,3,3) real β tensor, (e·Å)³/eV²)
   - chi2_eff:   dict  {channel: float} e.g. {'pp': 1.2, 'sp': 0.8, ...}
   - eta:        dict  {channel: float}  SHG enhancement factors
-  - substrate:  str   (preset name or 'from_dft')
+  - substrate:  str   (preset name or 'external_data')
   - omega_eV:   float
   - timestamp:  str   (ISO 8601)
 
@@ -88,7 +88,7 @@ class SeedDatabase:
         beta_mol      : (3,3,3) real β tensor in the molecular frame, or None
         chi2_channels : dict mapping SHG channel name → intensity (relative)
         eta_channels  : dict mapping SHG channel name → enhancement factor η
-        substrate     : substrate name ('MoS2', 'WSe2', 'hBN', or 'from_dft')
+        substrate     : substrate name ('MoS2', 'WSe2', 'hBN', or 'external_data')
         omega_eV      : fundamental photon energy in eV (0 = static)
         """
         record: Dict[str, Any] = {
