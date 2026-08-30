@@ -187,6 +187,7 @@ slurm:
   cpus_per_task:   48               # MANDATORY: cores per job
   stdout:          "slurm.out%j"
   stderr:          "slurm.err%j"
+  chdir:           absolute         # Gaussian: absolute | submit_dir | none
   launch_cmd:      srun             # srun | mpirun | ""
   env_lines: |
     ulimit -f unlimited
@@ -324,6 +325,9 @@ gaussian:
   optimization:
     opt:     Loose                  # Loose | Tight | VeryTight
     calcfc:  false
+    freeze_atoms: []                # Optional Gaussian ModRedundant Cartesian
+                                    # freezes, e.g. "1-20,25" or [1,2,3]
+    modredundant: []                # Optional extra raw ModRedundant lines
     symmetry:
       mode: follow                 # none | follow | pg
       pg: null
@@ -470,6 +474,7 @@ slurm:
   mem_per_cpu:     null             # e.g. 2G (null = system default)
   stdout:          "slurm.out%j"
   stderr:          "slurm.err%j"
+  chdir:           absolute         # Gaussian: absolute | submit_dir | none
   launch_cmd:      srun             # srun | mpirun | ""
   max_parallel:    10               # max simultaneous submissions
   env_lines: |

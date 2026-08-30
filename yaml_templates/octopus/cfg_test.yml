@@ -101,6 +101,9 @@ gaussian:
   optimization:
     opt:      Loose                   # Loose | Tight | VeryTight
     calcfc:   false
+    freeze_atoms: []                  # Optional Gaussian ModRedundant Cartesian
+                                      # freezes, e.g. "1-20,25" or [1,2,3]
+    modredundant: []                  # Optional extra raw ModRedundant lines
     symmetry:
       mode: follow                    # none | follow | pg
 

@@ -79,6 +79,8 @@ shine/
 `-- utils/              Small standalone helpers (duplicate-structure removal)
 
 yaml_templates/         Workflow and post-processing YAML examples
+  gaussian/             Gaussian16 optimization/TDDFT templates
+  octopus/              Octopus/LayerPCM and chi2 post-processing templates
 examples/                Example DFT runs and reference structures
 tests/                  Automated pytest suite
 docs/                   Manual (LaTeX) and legacy documentation
@@ -151,12 +153,18 @@ shine --pp-cfg pp.yml -V 2
 shine --pp-cfg pp.yml -V 3
 ```
 
-Ready-made post-processing examples are also available in `yaml_templates/`:
+Ready-made post-processing examples are available in `yaml_templates/octopus/`:
 
-- `01_pp_basic_bilayer.yaml`
-- `02_pp_sos_bilayer_pointgroup.yaml`
-- `03_pp_multilayer_pointgroups.yaml`
-- `04_pp_from_dft_substrate.yaml`
+- `octopus/01_pp_basic_bilayer.yaml`
+- `octopus/02_pp_sos_bilayer_pointgroup.yaml`
+- `octopus/03_pp_multilayer_pointgroups.yaml`
+- `octopus/04_pp_from_dft_substrate.yaml`
+
+Gaussian16 workflow-generation templates are available in
+`yaml_templates/gaussian/`:
+
+- `gaussian/01_gaussian_core_frozen_relaxation.yml`
+- `gaussian/02_gaussian_full_relaxation.yml`
 
 `gaussian`/`octopus` blocks in a post-processing YAML (`pp.yml`) can point
 `workflow_root` at a folder of already-completed DFT jobs (no `--build-wf`
@@ -165,6 +173,9 @@ or `octopus` at a time; `static_dir`/`casida_dir` under `octopus` are only
 needed when `chi2.use_sos: true`. Set `chi2.include_efish: false` when a
 system should exclude the EFISH term, for example a nominally non-dipolar
 pristine molecule whose raw geometry gives a small numerical dipole.
+Gaussian workflow generation also supports constrained pre-relaxations through
+`gaussian.optimization.freeze_atoms` and raw `modredundant` lines, which are
+written to the `stage_opt` input as Gaussian `Opt=ModRedundant` constraints.
 
 For substrate responses from other codes, set
 `chi2.substrate.type: external_data` and select the file/code convention with

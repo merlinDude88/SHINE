@@ -1,0 +1,87 @@
+# SHINE Gaussian16 template: core-frozen pre-relaxation.
+#
+# Purpose:
+#   Prepare planar adsorbate seed structures for later Octopus/LayerPCM runs.
+#   The aromatic core is frozen with Gaussian ModRedundant Cartesian constraints,
+#   while substituents and terminal groups relax.
+#
+# Usage from a working directory containing XYZ files in ./structures:
+#   shine --build-wf yaml_templates/gaussian/01_gaussian_core_frozen_relaxation.yml
+#
+# Edit gaussian.input_dir, gaussian.workflow_root, and slurm.* for your project
+# and HPC cluster.
+
+build:
+  verbosity_output: 1
+  dry_run: false
+
+shared:
+  structures_dir: structures
+
+generation:
+  enabled: false
+  outdir: structures
+
+gaussian:
+  enabled: true
+  workflow_root: wf_gaussian_core_frozen
+  input_dir: structures
+
+  executable: g16
+  method: CAM-B3LYP
+  basis: def2SVP
+  mem: 16GB
+  nproc: null                       # null -> inherit slurm.cpus_per_task
+  route_extra: "EmpiricalDispersion=GD3BJ SCF=(XQC,MaxCycle=512) Integral=UltraFine"
+  solvent: null
+
+  stages:
+    opt: true
+    sp_neutral: false
+    sp_anion: false
+    sp_cation: false
+    td: false
+
+  optimization:
+    opt: "Tight,MaxCycles=200"
+    calcfc: true
+    freeze_atoms: "1-20"            # adapt to the aromatic/core atom indices
+    modredundant: []
+    symmetry:
+      mode: none
+      pg: null
+
+  chk_management:
+    write_fchk: false
+    keep_chk: true
+    compress_chk: false
+
+  mult_neutral: 1
+  mult_anion: 2
+  mult_cation: 2
+
+octopus:
+  enabled: false
+
+chi2:
+  enabled: false
+
+slurm:
+  account: null
+  partition: standard               # change to the target queue/partition
+  time: 1-00:00:00                  # change to the target wall-clock limit
+  nodes: 1
+  ntasks_per_node: 1
+  cpus_per_task: 16                 # also controls %nprocshared when nproc: null
+  stdout: slurm.out%j
+  stderr: slurm.err%j
+  chdir: submit_dir                  # portable after copying workflow to HPC
+  env_lines: |
+    # Add cluster-specific setup here, for example:
+    # module load gaussian/g16
+    # export GAUSS_SCRDIR="${TMPDIR:-/tmp}/gaussian_${SLURM_JOB_ID:-manual}"
+    # mkdir -p "$GAUSS_SCRDIR"
+
+submit:
+  chunk: 5
+  sleep: 60

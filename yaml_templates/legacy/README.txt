@@ -1,1 +1,1 @@
-# These files are superseded by cfg_test.yml at the package root.
+# These files are superseded by ../octopus/cfg_test.yml.

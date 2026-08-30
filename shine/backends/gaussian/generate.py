@@ -141,6 +141,8 @@ class OptSettings:
     opt: str = "Tight"
     calcfc: bool = False
     symmetry: SymmetryPolicy = field(default_factory=SymmetryPolicy)
+    freeze_atoms: List[int] = field(default_factory=list)
+    modredundant: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -171,6 +173,7 @@ class SlurmSettings:
     mem_per_cpu: Optional[str] = None
     stdout: str = "slurm.out%j"
     stderr: str = "slurm.err%j"
+    chdir: str = "absolute"
     env_lines: str = ""
 
 
@@ -221,6 +224,42 @@ def deep_get(d: Dict, keys: List[str], default=None):
     return cur
 
 
+def parse_atom_selection(value) -> List[int]:
+    """Parse YAML atom selections such as [1, 2, 3] or "1-20,25"."""
+    if value in (None, "", False):
+        return []
+    if isinstance(value, int):
+        return [int(value)]
+    if isinstance(value, (list, tuple)):
+        out: List[int] = []
+        for item in value:
+            out.extend(parse_atom_selection(item))
+        return sorted(set(out))
+    text = str(value).replace(";", ",").replace(" ", ",")
+    atoms: List[int] = []
+    for part in [p for p in text.split(",") if p.strip()]:
+        part = part.strip()
+        if "-" in part:
+            start_s, stop_s = part.split("-", 1)
+            start, stop = int(start_s), int(stop_s)
+            if stop < start:
+                start, stop = stop, start
+            atoms.extend(range(start, stop + 1))
+        else:
+            atoms.append(int(part))
+    return sorted(set(atoms))
+
+
+def parse_modredundant_lines(value) -> List[str]:
+    if value in (None, "", False):
+        return []
+    if isinstance(value, str):
+        return [ln.strip() for ln in value.splitlines() if ln.strip()]
+    if isinstance(value, (list, tuple)):
+        return [sanitize_ascii(v) for v in value if sanitize_ascii(v)]
+    return [sanitize_ascii(value)]
+
+
 def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     cfg = WorkflowConfig()
 
@@ -254,8 +293,9 @@ def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     cfg.gaussian.method = sanitize_ascii(cli.method or deep_get(raw, ["method"], cfg.gaussian.method)) or cfg.gaussian.method
     cfg.gaussian.basis = sanitize_ascii(cli.basis or deep_get(raw, ["basis"], cfg.gaussian.basis)) or cfg.gaussian.basis
     cfg.gaussian.mem = sanitize_ascii(cli.mem or deep_get(raw, ["mem"], cfg.gaussian.mem)) or cfg.gaussian.mem
-    _nproc_raw = cli.nproc or deep_get(raw, ["nproc"], cfg.gaussian.nproc)
-    cfg.gaussian.nproc = int(_nproc_raw) if _nproc_raw is not None else cfg.gaussian.nproc
+    _nproc_raw = cli.nproc if cli.nproc is not None else deep_get(raw, ["nproc"], None)
+    if _nproc_raw is not None:
+        cfg.gaussian.nproc = int(_nproc_raw)
     cfg.gaussian.route_extra = sanitize_ascii(cli.route_extra or deep_get(raw, ["route_extra"], cfg.gaussian.route_extra))
     cfg.gaussian.solvent = sanitize_ascii(cli.solvent) if cli.solvent else deep_get(raw, ["solvent"], cfg.gaussian.solvent)
 
@@ -271,6 +311,15 @@ def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     opt_raw = deep_get(raw, ["gaussian", "optimization"], {}) or {}
     cfg.gaussian.optimization.opt = sanitize_ascii(cli.opt or opt_raw.get("opt", cfg.gaussian.optimization.opt)) or cfg.gaussian.optimization.opt
     cfg.gaussian.optimization.calcfc = bool(cli.calcfc) if cli.calcfc else bool(opt_raw.get("calcfc", cfg.gaussian.optimization.calcfc))
+    cfg.gaussian.optimization.freeze_atoms = parse_atom_selection(
+        opt_raw.get("freeze_atoms", cfg.gaussian.optimization.freeze_atoms)
+    )
+    cfg.gaussian.optimization.modredundant = parse_modredundant_lines(
+        opt_raw.get(
+            "modredundant",
+            opt_raw.get("modredundant_lines", cfg.gaussian.optimization.modredundant),
+        )
+    )
 
     sym_raw = opt_raw.get("symmetry", {}) or {}
     sym_mode = sanitize_ascii(cli.symm_mode or sym_raw.get("mode", cfg.gaussian.optimization.symmetry.mode)) or "none"
@@ -288,7 +337,10 @@ def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     cfg.slurm.mem_per_cpu = sanitize_ascii(slurm_raw.get("mem_per_cpu", cfg.slurm.mem_per_cpu)) or None
     cfg.slurm.stdout = sanitize_ascii(cli.stdout or slurm_raw.get("stdout", cfg.slurm.stdout)) or cfg.slurm.stdout
     cfg.slurm.stderr = sanitize_ascii(cli.stderr or slurm_raw.get("stderr", cfg.slurm.stderr)) or cfg.slurm.stderr
+    cfg.slurm.chdir = sanitize_ascii(slurm_raw.get("chdir", cfg.slurm.chdir)) or cfg.slurm.chdir
     cfg.slurm.env_lines = cli.env_lines if cli.env_lines else slurm_raw.get("env_lines", cfg.slurm.env_lines) or ""
+    if _nproc_raw is None:
+        cfg.gaussian.nproc = cfg.slurm.cpus_per_task
 
     submit_raw = deep_get(raw, ["submit"], {}) or {}
     cfg.submit.chunk = int(cli.submit_chunk or submit_raw.get("chunk", cfg.submit.chunk))
@@ -322,6 +374,11 @@ def build_opt_route(cfg: WorkflowConfig, restart: bool) -> str:
         opt_bits.append("Restart")
     if cfg.gaussian.optimization.calcfc and not restart:
         opt_bits.append("CalcFC")
+    if (
+        not restart
+        and (cfg.gaussian.optimization.freeze_atoms or cfg.gaussian.optimization.modredundant)
+    ):
+        opt_bits.append("ModRedundant")
     opt_bits.append(sanitize_ascii(cfg.gaussian.optimization.opt) or "Tight")
     opt_kw = f"Opt=({','.join(opt_bits)})"
 
@@ -356,6 +413,12 @@ def build_opt_route(cfg: WorkflowConfig, restart: bool) -> str:
     if sym_token:
         toks.append(sym_token)
     return " ".join(toks)
+
+
+def build_modredundant_block(cfg: WorkflowConfig) -> str:
+    lines = [f"X {int(idx)} F" for idx in cfg.gaussian.optimization.freeze_atoms]
+    lines.extend(cfg.gaussian.optimization.modredundant)
+    return "\n".join(lines).strip()
 
 
 def build_sp_route(cfg: WorkflowConfig) -> str:
@@ -463,10 +526,18 @@ def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
     )
     if getattr(s, "mem_per_cpu", None):
         header += f"#SBATCH --mem-per-cpu={s.mem_per_cpu}\n"
+    chdir_mode = str(getattr(s, "chdir", "absolute") or "absolute").strip().lower()
+    if chdir_mode in ("none", "off", "false", "0", "no"):
+        chdir_line = ""
+    elif chdir_mode in ("submit", "submit_dir", "submission", ".", "relative"):
+        chdir_line = "#SBATCH --chdir=.\n"
+    else:
+        chdir_line = f"#SBATCH --chdir={stage_dir.resolve()}\n"
+
     header += (
         f"#SBATCH --output={s.stdout}\n"
         f"#SBATCH --error={s.stderr}\n"
-        f"#SBATCH --chdir={stage_dir.resolve()}\n"
+        f"{chdir_line}"
         "\n"
     )
 
@@ -500,7 +571,7 @@ def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
     # Idempotent guard + log rotation
     body += (
         "\n"
-        "mkdir -p logs\n"
+        "mkdir -p logs ../chk\n"
         f'STAGE_LOG="{log_rel}"\n'
         'INPUT="${1:-input.gjf}"\n'
         "\n"
@@ -565,6 +636,8 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
     chk_rel = f"../chk/{mol_name}.chk"
 
     stages = enabled_stages(cfg)
+    modredundant = build_modredundant_block(cfg)
+    modredundant_section = f"{modredundant}\n" if modredundant else ""
 
     if "stage_opt" in stages:
         st = mol_dir / "stage_opt"
@@ -579,6 +652,7 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
             f"{sanitize_ascii(title)} : OPT\n\n"
             f"0 {int(cfg.gaussian.mult_neutral)}\n"
             f"{coords}\n"
+            f"{modredundant_section}"
         )
         write_file(st / "input.gjf", inp)
 
@@ -588,8 +662,6 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
             f"%mem={sanitize_ascii(cfg.gaussian.mem)}\n"
             f"%nprocshared={int(cfg.gaussian.nproc)}\n"
             f"{route_r}\n\n"
-            f"{sanitize_ascii(title)} : OPT RESTART\n\n"
-            f"0 {int(cfg.gaussian.mult_neutral)}\n\n"
         )
         write_file(st / "input.restart.gjf", inp_r)
 
@@ -665,6 +737,8 @@ def write_link1_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
     # --- OPT (only block that carries coordinates) ---
     if "stage_opt" in stages:
         route = build_opt_route(cfg, restart=False)
+        modredundant = build_modredundant_block(cfg)
+        modredundant_section = f"{modredundant}\n" if modredundant else ""
         blocks.append(
             (
                 f"%chk={chk_rel}\n"
@@ -674,6 +748,7 @@ def write_link1_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
                 f"{sanitize_ascii(title)} : OPT\n\n"
                 f"0 {int(cfg.gaussian.mult_neutral)}\n"
                 f"{coords}\n"
+                f"{modredundant_section}"
             )
         )
 
@@ -924,7 +999,7 @@ set -euo pipefail
 #   - Molecule directories are immediate children of $ROOT_DIR
 #   - A stage is "finished" if logs/<stage>.log contains "Normal termination of Gaussian"
 #   - Restart input (input.restart.gjf) is used ONLY if:
-#       * mol_dir/chk/*.chk exists AND
+#       * mol_dir/chk/<molecule>.chk exists AND
 #       * stage log exists but is NOT finished AND
 #       * stage_dir/input.restart.gjf exists
 
@@ -1082,8 +1157,11 @@ pick_input() {
   local stage_dir="$2"
   local stage_name="$3"
 
+  local mol_name
+  mol_name="$(basename "$mol_dir")"
+  local chk="${mol_dir}/chk/${mol_name}.chk"
   local chk_found=0
-  if ls -1 "${mol_dir}/chk/"*.chk >/dev/null 2>&1; then
+  if [[ -s "$chk" ]]; then
     chk_found=1
   fi
 
@@ -1905,8 +1983,11 @@ pick_input() {
   local stage_dir="$2"
   local stage_name="$3"
 
+  local mol_name
+  mol_name="$(basename "$mol_dir")"
+  local chk="${mol_dir}/chk/${mol_name}.chk"
   local chk_found=0
-  if ls -1 "${mol_dir}/chk/"*.chk >/dev/null 2>&1; then
+  if [[ -s "$chk" ]]; then
     chk_found=1
   fi
 
@@ -2072,6 +2153,8 @@ YAML_HELP_TEXT = """# ==========================================================
 #   optimization:
 #     opt: Tight
 #     calcfc: false
+#     freeze_atoms: []       # e.g. [1-20] or "1-20,25"; emits X i F lines
+#     modredundant: []       # optional extra raw ModRedundant lines
 #     symmetry:
 #       mode: none      # none | follow | pg
 #       pg: null        # e.g. Cs, C2v, D2h (used only if mode: pg)
@@ -2090,6 +2173,8 @@ YAML_HELP_TEXT = """# ==========================================================
 #
 # SLURM: env_lines is inserted near the top of each run.slurm.
 # Put GAUSS_SCRDIR setup + module load there.
+# Use slurm.chdir: submit_dir for portable run.slurm files when submit_all.sh
+# submits from inside each stage directory. The default is absolute.
 # ============================================================================
 """
 
@@ -2208,4 +2293,3 @@ def main() -> None:
 if __name__ == "__main__":
     import sys
     sys.exit(main())
-
