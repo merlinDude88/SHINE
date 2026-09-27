@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -177,6 +178,24 @@ def _write_yaml(path: Path, data):
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, sort_keys=False)
 
+def _relative_path_for_generated_workflow(value, workflow_root: Path):
+    if value in (None, ""):
+        return value
+    p = Path(str(value))
+    if p.is_absolute():
+        return str(p)
+    cwd = Path.cwd()
+    target = (cwd / p).resolve()
+    anchor = workflow_root if workflow_root.is_absolute() else (cwd / workflow_root)
+    return os.path.relpath(target, anchor.resolve())
+
+def _gaussian_postprocess_for_generated_config(g: dict, workflow_root: Path) -> dict:
+    pp = dict(g.get("postprocess", {}) or {})
+    for key in ("csv", "json", "dat", "extract_xyz", "extract_ids_file"):
+        if pp.get(key):
+            pp[key] = _relative_path_for_generated_workflow(pp[key], workflow_root)
+    return pp
+
 def build_gaussian(cfg, structures_dir: Path):
     g = cfg.get("gaussian", {})
     if not g.get("enabled", False):
@@ -206,6 +225,7 @@ def build_gaussian(cfg, structures_dir: Path):
         "mult_anion": g.get("mult_anion", 2),
         "mult_cation": g.get("mult_cation", 2),
         "chk_management": g.get("chk_management", {}),
+        "postprocess": _gaussian_postprocess_for_generated_config(g, out),
         "out": str(out),
         "slurm": _slurm_from_cfg(cfg, g.get("slurm_override", {})),
         "submit": _submit_from_cfg(cfg, g.get("submit_override", {})),
@@ -366,10 +386,79 @@ def build_workflows(cfg, outver=1):
 def run_gaussian_pp(cfg):
     g = cfg.get("gaussian", {})
     root = Path(g.get("workflow_root", "wf_gaussian"))
-    subprocess.run([
+    pp = g.get("postprocess", {}) or {}
+    cmd = [
         sys.executable, str(BACKENDS_G16 / "postprocess.py"),
         "--root", str(root)
-    ], check=True)
+    ]
+    if pp.get("csv"):
+        cmd += ["--csv", str(pp["csv"])]
+    if pp.get("json"):
+        cmd += ["--json", str(pp["json"])]
+    if pp.get("dat"):
+        cmd += ["--dat", str(pp["dat"])]
+    if pp.get("require_sp", False):
+        cmd.append("--require-sp")
+    if pp.get("parallel") is not None:
+        cmd += ["--parallel", str(pp["parallel"])]
+    if pp.get("no_progress", False):
+        cmd.append("--no-progress")
+    if pp.get("formchk", pp.get("formchk_missing", False)):
+        cmd.append("--formchk")
+    if pp.get("formchk_force", False):
+        cmd.append("--formchk-force")
+    if pp.get("formchk_exec"):
+        cmd += ["--formchk-exec", str(pp["formchk_exec"])]
+
+    extract = pp.get("extract_xyz", None)
+    if extract:
+        cmd += ["--extract-xyz", str(extract)]
+        if pp.get("extract_all", False):
+            cmd.append("--extract-all")
+        if pp.get("extract_ids"):
+            cmd += ["--extract-ids", *[str(x) for x in pp["extract_ids"]]]
+        if pp.get("extract_ids_file"):
+            cmd += ["--extract-ids-file", str(pp["extract_ids_file"])]
+        if pp.get("extract_top_n_dipole") is not None:
+            cmd += ["--extract-top-n-dipole", str(pp["extract_top_n_dipole"])]
+        if pp.get("extract_geometry_source"):
+            cmd += ["--extract-geometry-source", str(pp["extract_geometry_source"])]
+        if pp.get("extract_orientation_block"):
+            cmd += ["--extract-orientation-block", str(pp["extract_orientation_block"])]
+        if pp.get("extract_align"):
+            cmd += ["--extract-align", str(pp["extract_align"])]
+        if pp.get("extract_force_inertia", False):
+            cmd.append("--extract-force-inertia")
+        if pp.get("extract_force_inplane_inertia", False):
+            cmd.append("--extract-force-inplane-inertia")
+        if pp.get("extract_plane_threshold") is not None:
+            cmd += ["--extract-plane-threshold", str(pp["extract_plane_threshold"])]
+        if pp.get("extract_include_h_in_plane_fit", False):
+            cmd.append("--extract-include-h-in-plane-fit")
+        if pp.get("extract_no_symmetry", False):
+            cmd.append("--extract-no-symmetry")
+        if pp.get("extract_symmetry_order") is not None:
+            cmd += ["--extract-symmetry-order", str(pp["extract_symmetry_order"])]
+        if pp.get("extract_symmetry_threshold") is not None:
+            cmd += ["--extract-symmetry-threshold", str(pp["extract_symmetry_threshold"])]
+        if pp.get("extract_symmetry_min_n") is not None:
+            cmd += ["--extract-symmetry-min-n", str(pp["extract_symmetry_min_n"])]
+        if pp.get("extract_symmetry_max_n") is not None:
+            cmd += ["--extract-symmetry-max-n", str(pp["extract_symmetry_max_n"])]
+        if pp.get("extract_align_atoms"):
+            raw = pp["extract_align_atoms"]
+            if isinstance(raw, (list, tuple)):
+                cmd += ["--extract-align-atoms", *[str(x) for x in raw]]
+            else:
+                cmd += ["--extract-align-atoms", str(raw)]
+        if pp.get("extract_prefer_axis_atoms"):
+            cmd += ["--extract-prefer-axis-atoms", str(pp["extract_prefer_axis_atoms"])]
+        if pp.get("extract_axis_indices"):
+            cmd += ["--extract-axis-indices", *[str(x) for x in pp["extract_axis_indices"]]]
+        if pp.get("extract_zero_based", False):
+            cmd.append("--extract-zero-based")
+
+    subprocess.run(cmd, check=True)
 
 def run_gaussian_plot(cfg):
     g = cfg.get("gaussian", {})

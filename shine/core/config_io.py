@@ -88,6 +88,20 @@ gaussian:
     keep_chk:     false             # delete .chk after fchk (saves disk space)
     compress_chk: false             # gzip .chk instead of delete
 
+  postprocess:
+    auto_after_opt: true             # successful opt: Gaussian -> formchk -> optimized XYZ
+    auto_after_opt_strict: true      # fail the job if automatic extraction fails
+    formchk: true                    # manual pp creates missing/stale .fchk before XYZ export
+    formchk_exec: formchk
+    csv: wf_gaussian/gaussian_summary.csv
+    json: wf_gaussian/gaussian_summary.json
+    dat: wf_gaussian/gaussian_summary.dat
+    extract_xyz: optimized_geometries
+    extract_all: true
+    extract_geometry_source: auto    # .fchk first; log fallback
+    extract_orientation_block: input # used only for log fallback
+    extract_align: shine             # none | center | shine
+
   mult_neutral: 1
   mult_anion:   2
   mult_cation:  2
@@ -340,6 +354,20 @@ gaussian:
     write_fchk:   true             # Run formchk -> .fchk (always kept)
     keep_chk:     false            # false -> delete .chk after fchk is written
     compress_chk: false            # true  -> gzip .chk instead of deleting
+
+  postprocess:
+    auto_after_opt: true            # successful opt: Gaussian -> formchk -> optimized XYZ
+    auto_after_opt_strict: true     # fail the job if automatic extraction fails
+    formchk: true                   # manual pp creates missing/stale .fchk before XYZ export
+    formchk_exec: formchk
+    csv: wf_gaussian/gaussian_summary.csv
+    json: wf_gaussian/gaussian_summary.json
+    dat: wf_gaussian/gaussian_summary.dat
+    extract_xyz: optimized_geometries
+    extract_all: true
+    extract_geometry_source: auto   # .fchk first; log fallback
+    extract_orientation_block: input
+    extract_align: shine            # none | center | shine
 
   slurm_override: {}               # Override any slurm key for Gaussian jobs only
                                      # Example: {time: 1-12:00:00, mem_per_cpu: 4G}

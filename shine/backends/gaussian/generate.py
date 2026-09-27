@@ -69,6 +69,20 @@ def write_file(path: Path, text: str, make_executable: bool = False) -> None:
     if make_executable:
         os.chmod(path, 0o755)
 
+
+def gaussian_input_text(text: str) -> str:
+    """Return Gaussian input text with a terminating blank line.
+
+    Gaussian input records are separated by blank lines, and the final optional
+    section, such as ModRedundant constraints, also needs to be closed by a
+    blank line.  Enforce that explicitly for every generated .gjf file.
+    """
+    return text.rstrip() + "\n\n"
+
+
+def write_gaussian_input(path: Path, text: str) -> None:
+    write_file(path, gaussian_input_text(text))
+
 def write_enabled_stages_file(out_root: Path, cfg: "WorkflowConfig") -> None:
     """
     Write OUT_ROOT/.enabled_stages listing stage directories to be considered
@@ -199,6 +213,7 @@ class WorkflowConfig:
     gaussian: GaussianSettings = field(default_factory=GaussianSettings)
     slurm: SlurmSettings = field(default_factory=SlurmSettings)
     submit: SubmitSettings = field(default_factory=SubmitSettings)
+    postprocess: Dict[str, object] = field(default_factory=dict)
 
 
 def load_config(path: Optional[Path]) -> Dict:
@@ -307,6 +322,9 @@ def build_cfg(raw: Dict, cli: argparse.Namespace) -> WorkflowConfig:
     cfg.chk_write_fchk = bool(chk_raw.get("write_fchk", cfg.chk_write_fchk))
     cfg.chk_keep = bool(chk_raw.get("keep_chk", cfg.chk_keep))
     cfg.chk_compress = bool(chk_raw.get("compress_chk", cfg.chk_compress))
+    cfg.postprocess = dict(
+        deep_get(raw, ["postprocess"], deep_get(raw, ["gaussian", "postprocess"], {})) or {}
+    )
 
     opt_raw = deep_get(raw, ["gaussian", "optimization"], {}) or {}
     cfg.gaussian.optimization.opt = sanitize_ascii(cli.opt or opt_raw.get("opt", cfg.gaussian.optimization.opt)) or cfg.gaussian.optimization.opt
@@ -495,6 +513,46 @@ def _chk_cleanup_lines(chk_path: str, write_fchk: bool,
     return "\n".join(lines) + "\n"
 
 
+def _auto_opt_postprocess_enabled(cfg: WorkflowConfig) -> bool:
+    pp = getattr(cfg, "postprocess", {}) or {}
+    if not pp.get("extract_xyz"):
+        return False
+    return bool(pp.get("auto_after_opt", True))
+
+
+def _auto_opt_postprocess_lines(cfg: WorkflowConfig, stage_dir: Path) -> str:
+    if not _auto_opt_postprocess_enabled(cfg):
+        return ""
+
+    strict = bool((getattr(cfg, "postprocess", {}) or {}).get("auto_after_opt_strict", True))
+    if stage_dir.name.startswith("stage_"):
+        helper_rel = "../../postprocess_completed_opt.sh"
+        mol_rel = ".."
+    else:
+        helper_rel = "../postprocess_completed_opt.sh"
+        mol_rel = "."
+
+    lines = [
+        "",
+        "# -- SHINE optimized-geometry post-processing --",
+        'if [[ "${SHINE_AUTO_POSTPROCESS:-1}" != "0" ]]; then',
+        '  RUN_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+        f'  POSTPROC_HELPER="$RUN_SCRIPT_DIR/{helper_rel}"',
+        f'  POSTPROC_MOL_DIR="$RUN_SCRIPT_DIR/{mol_rel}"',
+        '  if [[ ! -x "$POSTPROC_HELPER" ]]; then',
+        '    echo "[ERROR] SHINE postprocess helper not found/executable: $POSTPROC_HELPER"',
+        "    exit 126",
+        "  fi",
+        '  echo "[INFO] Extracting optimized XYZ with SHINE postprocess helper"',
+    ]
+    if strict:
+        lines.append('  "$POSTPROC_HELPER" --mol-dir "$POSTPROC_MOL_DIR"')
+    else:
+        lines.append('  "$POSTPROC_HELPER" --mol-dir "$POSTPROC_MOL_DIR" || echo "[WARN] SHINE optimized-geometry postprocess failed"')
+    lines.extend(["fi", ""])
+    return "\n".join(lines)
+
+
 def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
     """
     Build SLURM script for one stage directory.
@@ -597,13 +655,14 @@ def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
         f'echo "[DONE] {jobname}"\n'
     )
 
-    # Checkpoint-file management (chk_management block): only relevant after
-    # the TD stage, since that is the checkpoint state post-processing reads
-    # (mol_dir/chk/<mol>.fchk) for TDDFT excited-state data and, when
-    # Density=Current was requested, the excited-state dipole shift Delta-mu.
+    # Checkpoint-file management.  When requested, write a formatted checkpoint
+    # after every successful stage so opt-only workflows also provide a
+    # machine-readable geometry source.  Destructive cleanup remains restricted
+    # to the TD/final stage to avoid removing the shared checkpoint before
+    # downstream stages have consumed it.
+    mol_name_guess = stage_dir.parent.name
+    chk_path = f"../chk/{mol_name_guess}.chk"
     if log_rel.endswith("stage_td.log"):
-        mol_name_guess = stage_dir.parent.name
-        chk_path = f"../chk/{mol_name_guess}.chk"
         if getattr(cfg, "chk_write_fchk", True):
             body += _chk_cleanup_lines(
                 chk_path,
@@ -617,6 +676,11 @@ def slurm_script(jobname: str, cfg, stage_dir: Path, log_rel: str) -> str:
                 keep=False,
                 compress=bool(getattr(cfg, "chk_compress", False)),
             )
+    elif getattr(cfg, "chk_write_fchk", True):
+        body += _chk_cleanup_lines(chk_path, write_fchk=True, keep=True, compress=False)
+
+    if log_rel.endswith("stage_opt.log"):
+        body += _auto_opt_postprocess_lines(cfg, stage_dir)
 
     # Optional scratch cleanup
     if getattr(cfg, "clean_scratch", True):
@@ -654,7 +718,7 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
             f"{coords}\n"
             f"{modredundant_section}"
         )
-        write_file(st / "input.gjf", inp)
+        write_gaussian_input(st / "input.gjf", inp)
 
         route_r = build_opt_route(cfg, restart=True)
         inp_r = (
@@ -663,7 +727,7 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
             f"%nprocshared={int(cfg.gaussian.nproc)}\n"
             f"{route_r}\n\n"
         )
-        write_file(st / "input.restart.gjf", inp_r)
+        write_gaussian_input(st / "input.restart.gjf", inp_r)
 
         run = slurm_script(f"{mol_name}_stage_opt", cfg, st, "logs/stage_opt.log")
         write_file(st / "run.slurm", run, make_executable=True)
@@ -681,8 +745,8 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
             f"{sanitize_ascii(title)} : {stage}\n\n"
             f"{charge} {int(mult)}\n\n"
         )
-        write_file(st / "input.gjf", inp)
-        write_file(st / "input.restart.gjf", inp)
+        write_gaussian_input(st / "input.gjf", inp)
+        write_gaussian_input(st / "input.restart.gjf", inp)
         run = slurm_script(f"{mol_name}_{stage}", cfg, st, f"logs/{stage}.log")
         write_file(st / "run.slurm", run, make_executable=True)
 
@@ -706,8 +770,8 @@ def write_stage_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
             f"{sanitize_ascii(title)} : TDDFT NStates={cfg.gaussian.td_nstates}\n\n"
             f"0 {int(cfg.gaussian.mult_neutral)}\n\n"
         )
-        write_file(st / "input.gjf", inp)
-        write_file(st / "input.restart.gjf", inp)   # TD is not restartable; same file
+        write_gaussian_input(st / "input.gjf", inp)
+        write_gaussian_input(st / "input.restart.gjf", inp)   # TD is not restartable; same file
         run = slurm_script(f"{mol_name}_stage_td", cfg, st, "logs/stage_td.log")
         write_file(st / "run.slurm", run, make_executable=True)
 
@@ -779,9 +843,9 @@ def write_link1_inputs(mol_dir: Path, mol_name: str, title: str, coords: str, cf
         return
 
     # Join with Link1 separators
-    inp = ("\n--Link1--\n".join(blocks)).rstrip() + "\n"
+    inp = "\n\n--Link1--\n".join(block.rstrip() for block in blocks)
     (mol_dir / "logs").mkdir(parents=True, exist_ok=True)
-    write_file(mol_dir / "input.gjf", inp)
+    write_gaussian_input(mol_dir / "input.gjf", inp)
 
     run = slurm_script(f"{mol_name}_link1", cfg, mol_dir, "logs/link1.log")
     write_file(mol_dir / "run.slurm", run, make_executable=True)
@@ -2139,6 +2203,143 @@ echo "[SUMMARY] checked=$checked removed_groups=$removed"
     write_file(out_root / "clean_completed.sh", script, make_executable=True)
 
 
+def write_auto_postprocess_scripts(out_root: Path, cfg: WorkflowConfig) -> None:
+    """Write per-molecule optimized-geometry extraction helpers."""
+    if not _auto_opt_postprocess_enabled(cfg):
+        return
+
+    shell = r'''#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ -n "${SHINE_ROOT:-}" ]]; then
+  export PYTHONPATH="${SHINE_ROOT}:${PYTHONPATH:-}"
+fi
+
+PY="${SHINE_PYTHON:-python3}"
+exec "$PY" "$SCRIPT_DIR/postprocess_completed_opt.py" "$@"
+'''
+
+    py = r'''#!/usr/bin/env python3
+"""Extract one optimized Gaussian geometry after a successful SHINE opt job.
+
+This helper is generated by SHINE next to workflow_config.yaml.  It is called
+by stage_opt/run.slurm after Gaussian and formchk have both completed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+if os.environ.get("SHINE_ROOT"):
+    sys.path.insert(0, os.environ["SHINE_ROOT"])
+
+try:
+    import yaml  # type: ignore
+except Exception as exc:
+    raise SystemExit(
+        "[ERROR] PyYAML is required for SHINE Gaussian post-processing. "
+        "Load a Python environment with yaml available."
+    ) from exc
+
+try:
+    from shine.backends.gaussian import postprocess as gpp
+except Exception as exc:
+    raise SystemExit(
+        "[ERROR] Could not import SHINE. Set SHINE_ROOT=/path/to/SHINE "
+        "or install SHINE in the Python environment used on this cluster."
+    ) from exc
+
+
+def _as_tuple2(value):
+    if not value:
+        return None
+    vals = list(value)
+    if len(vals) != 2:
+        return None
+    return (int(vals[0]), int(vals[1]))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Extract the optimized XYZ for one completed Gaussian molecule."
+    )
+    ap.add_argument("--mol-dir", required=True, help="Molecule workflow directory.")
+    ap.add_argument(
+        "--config",
+        default=None,
+        help="Workflow config. Defaults to workflow_config.yaml next to this helper.",
+    )
+    args = ap.parse_args()
+
+    script_dir = Path(__file__).resolve().parent
+    cfg_path = Path(args.config).resolve() if args.config else script_dir / "workflow_config.yaml"
+    if not cfg_path.exists():
+        raise SystemExit(f"[ERROR] Missing workflow config: {cfg_path}")
+
+    cfg = yaml.safe_load(cfg_path.read_text()) or {}
+    pp = cfg.get("postprocess", {}) or {}
+    extract_xyz = pp.get("extract_xyz")
+    if not extract_xyz:
+        print("[INFO] gaussian.postprocess.extract_xyz is not set; skipping XYZ export.")
+        return 0
+
+    mol_dir = Path(args.mol_dir).resolve()
+    if not mol_dir.is_dir():
+        raise SystemExit(f"[ERROR] Molecule directory not found: {mol_dir}")
+
+    outdir = Path(str(extract_xyz))
+    if not outdir.is_absolute():
+        outdir = (script_dir / outdir).resolve()
+
+    rec = gpp.process_system(mol_dir)
+    if not rec.opt_finished:
+        raise SystemExit(
+            f"[ERROR] Gaussian opt stage is not marked as normally terminated for {mol_dir.name}."
+        )
+
+    n_written, n_missing = gpp.export_selected_xyz(
+        [rec],
+        outdir,
+        ids=[rec.system],
+        geometry_source=str(pp.get("extract_geometry_source", "auto")),
+        orientation_block=str(pp.get("extract_orientation_block", "standard")),
+        align_mode=str(pp.get("extract_align", "none")),
+        force_inertia=bool(pp.get("extract_force_inertia", False)),
+        force_inplane_inertia=bool(pp.get("extract_force_inplane_inertia", False)),
+        plane_threshold=float(pp.get("extract_plane_threshold", 0.01)),
+        include_h_in_plane_fit=bool(pp.get("extract_include_h_in_plane_fit", False)),
+        no_symmetry=bool(pp.get("extract_no_symmetry", False)),
+        symmetry_order=int(pp.get("extract_symmetry_order", 0)),
+        symmetry_threshold=float(pp.get("extract_symmetry_threshold", 0.15)),
+        symmetry_min_n=int(pp.get("extract_symmetry_min_n", 3)),
+        symmetry_max_n=int(pp.get("extract_symmetry_max_n", 8)),
+        align_indices=gpp._parse_atom_selection(pp.get("extract_align_atoms")),
+        prefer_axis_atoms=pp.get("extract_prefer_axis_atoms"),
+        axis_indices=_as_tuple2(pp.get("extract_axis_indices")),
+        zero_based=bool(pp.get("extract_zero_based", False)),
+    )
+    if n_written < 1:
+        raise SystemExit(
+            f"[ERROR] Could not export optimized XYZ for {rec.system}; missing_or_unparsed={n_missing}."
+        )
+
+    print(f"[OK] Optimized XYZ exported for {rec.system} -> {outdir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+    write_file(out_root / "postprocess_completed_opt.sh", shell, make_executable=True)
+    write_file(out_root / "postprocess_completed_opt.py", py, make_executable=True)
+
+
 YAML_HELP_TEXT = """# ============================================================================
 # HOW TO USE workflow_config.yaml
 # ============================================================================
@@ -2175,6 +2376,15 @@ YAML_HELP_TEXT = """# ==========================================================
 # Put GAUSS_SCRDIR setup + module load there.
 # Use slurm.chdir: submit_dir for portable run.slurm files when submit_all.sh
 # submits from inside each stage directory. The default is absolute.
+#
+# Automatic optimized-geometry extraction after successful stage_opt:
+# postprocess:
+#   auto_after_opt: true             # default true when extract_xyz is set
+#   auto_after_opt_strict: true      # fail job if extraction fails
+#   extract_xyz: optimized_geometries
+#   extract_geometry_source: auto    # .fchk first; log fallback
+#   extract_align: shine             # none | center | shine
+#   extract_force_inplane_inertia: true  # planar-core long-axis convention
 # ============================================================================
 """
 
@@ -2276,6 +2486,7 @@ def main() -> None:
             max_concurrent = int(cfg.submit.chunk)
         write_submit_array_helpers(out_root, cfg, max_concurrent=max_concurrent)
         write_chain_submit_helper(out_root)
+    write_auto_postprocess_scripts(out_root, cfg)
     write_status_py(out_root)
     write_cancel_all_jobs(out_root)
     write_clean_completed(out_root)

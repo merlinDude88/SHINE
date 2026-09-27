@@ -48,11 +48,13 @@ import json
 import math
 import os
 import re
+import subprocess
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Optional, Tuple, List, Dict
 
 HARTREE_TO_EV = 27.211386245988
+BOHR_TO_ANG = 0.529177210903
 
 STAGE_OPT = "stage_opt"
 STAGE_N   = "stage_sp_neutral"
@@ -110,6 +112,92 @@ def _read_text_safe(path: Path) -> str:
         return path.read_text(errors="ignore")
     except Exception:
         return ""
+
+
+def _parse_atom_selection(value) -> Optional[List[int]]:
+    if value in (None, "", False):
+        return None
+    if isinstance(value, int):
+        return [int(value)]
+    if isinstance(value, (list, tuple)):
+        out: List[int] = []
+        for item in value:
+            parsed = _parse_atom_selection(item)
+            if parsed:
+                out.extend(parsed)
+        return sorted(set(out))
+    text = str(value).replace(";", ",").replace(" ", ",")
+    atoms: List[int] = []
+    for part in [p.strip() for p in text.split(",") if p.strip()]:
+        if "-" in part:
+            start_s, stop_s = part.split("-", 1)
+            start, stop = int(start_s), int(stop_s)
+            if stop < start:
+                start, stop = stop, start
+            atoms.extend(range(start, stop + 1))
+        else:
+            atoms.append(int(part))
+    return sorted(set(atoms)) if atoms else None
+
+
+def _parse_fchk_array(text: str, label: str):
+    """Return a numeric array from a Gaussian formatted-checkpoint section."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith(label):
+            continue
+        m = re.search(r"\bN=\s*(\d+)", line)
+        if not m:
+            return None
+        nvals = int(m.group(1))
+        vals = []
+        for data_line in lines[i + 1:]:
+            if len(vals) >= nvals:
+                break
+            for token in data_line.split():
+                if len(vals) >= nvals:
+                    break
+                try:
+                    vals.append(float(token.replace("D", "E").replace("d", "E")))
+                except ValueError:
+                    # A new fchk section before nvals usually means the file is
+                    # incomplete or the requested label was not an array.
+                    if vals:
+                        return None
+        if len(vals) != nvals:
+            return None
+        return vals
+    return None
+
+
+def parse_current_cartesian_from_fchk(fchk_path: Path):
+    """Parse final Cartesian coordinates from a Gaussian .fchk file.
+
+    Gaussian formatted checkpoints store ``Current cartesian coordinates`` in
+    Bohr.  SHINE exports XYZ in Angstrom.
+    """
+    text = _read_text_safe(fchk_path)
+    if not text:
+        return None
+    atomic_numbers = _parse_fchk_array(text, "Atomic numbers")
+    coords_bohr = _parse_fchk_array(text, "Current cartesian coordinates")
+    if not atomic_numbers or not coords_bohr:
+        return None
+    if len(coords_bohr) != 3 * len(atomic_numbers):
+        return None
+
+    atoms = []
+    for idx, znum in enumerate(atomic_numbers):
+        j = 3 * idx
+        atoms.append(
+            (
+                int(round(znum)),
+                coords_bohr[j] * BOHR_TO_ANG,
+                coords_bohr[j + 1] * BOHR_TO_ANG,
+                coords_bohr[j + 2] * BOHR_TO_ANG,
+            )
+        )
+    return atoms
 
 
 def _parse_last_orientation_block(log_text: str, key: str):
@@ -175,25 +263,111 @@ def _parse_archive_xyz(log_text: str):
         atoms.append((sym, x, y, z))
     return atoms if atoms else None
 
-def parse_last_standard_orientation_from_log(log_text: str):
+def parse_last_standard_orientation_from_log(log_text: str, orientation_block: str = "standard"):
     """
     Parse coordinates from Gaussian output.
     Priority:
-      1) last 'Standard orientation:' table
-      2) last 'Input orientation:' table
+      - orientation_block='standard':
+          1) last 'Standard orientation:' table
+          2) last 'Input orientation:' table
+      - orientation_block='input':
+          1) last 'Input orientation:' table
+          2) last 'Standard orientation:' table
       3) archive section geometry (Geom=Checkpoint)
     Returns list of tuples:
       - table: (Z, x, y, z)
       - archive: (sym, x, y, z)
     """
-    atoms = _parse_last_orientation_block(log_text, "Standard orientation:")
-    if atoms is not None:
-        return atoms
-    atoms = _parse_last_orientation_block(log_text, "Input orientation:")
-    if atoms is not None:
-        return atoms
+    if orientation_block == "input":
+        keys = ("Input orientation:", "Standard orientation:")
+    else:
+        keys = ("Standard orientation:", "Input orientation:")
+    for key in keys:
+        atoms = _parse_last_orientation_block(log_text, key)
+        if atoms is not None:
+            return atoms
     return _parse_archive_xyz(log_text)
 
+
+
+def _atoms_to_symbols_and_coords(atoms):
+    symbols = []
+    coords = []
+    for a in atoms:
+        if len(a) != 4:
+            continue
+        first, x, y, z = a
+        if isinstance(first, int):
+            sym = _ATOMIC_NUMBER_TO_SYMBOL.get(first, str(first))
+        else:
+            sym = str(first)
+        symbols.append(sym)
+        coords.append([float(x), float(y), float(z)])
+    return symbols, coords
+
+
+def _symbols_and_coords_to_atoms(symbols, coords):
+    return [(sym, float(x), float(y), float(z)) for sym, (x, y, z) in zip(symbols, coords)]
+
+
+def _align_extracted_atoms(
+    atoms,
+    *,
+    mode: str = "none",
+    force_inertia: bool = False,
+    force_inplane_inertia: bool = False,
+    plane_threshold: float = 0.01,
+    include_h_in_plane_fit: bool = False,
+    no_symmetry: bool = False,
+    symmetry_order: int = 0,
+    symmetry_threshold: float = 0.15,
+    symmetry_min_n: int = 3,
+    symmetry_max_n: int = 8,
+    align_indices: Optional[List[int]] = None,
+    prefer_axis_atoms: Optional[str] = None,
+    axis_indices: Optional[Tuple[int, int]] = None,
+    zero_based: bool = False,
+    verbose: bool = False,
+):
+    if mode == "none":
+        return atoms, "as_extracted"
+
+    symbols, coords = _atoms_to_symbols_and_coords(atoms)
+    if not symbols:
+        return atoms, "as_extracted_empty"
+
+    if mode == "center":
+        import numpy as np
+        from shine.generation.align import center_at_com
+
+        centered = center_at_com(symbols, np.asarray(coords, dtype=float))
+        return _symbols_and_coords_to_atoms(symbols, centered), "centered_at_com"
+
+    if mode == "shine":
+        from shine.generation.align import align_atoms
+
+        aligned_symbols, aligned_coords, comment = align_atoms(
+            symbols,
+            coords,
+            recenter=True,
+            force_inertia=force_inertia,
+            force_inplane_inertia=force_inplane_inertia,
+            plane_threshold=plane_threshold,
+            include_h_in_plane_fit=include_h_in_plane_fit,
+            no_symmetry=no_symmetry,
+            symmetry_order=symmetry_order,
+            symmetry_threshold=symmetry_threshold,
+            symmetry_min_n=symmetry_min_n,
+            symmetry_max_n=symmetry_max_n,
+            align_indices=align_indices,
+            prefer_axis_atoms=prefer_axis_atoms,
+            axis_indices=axis_indices,
+            zero_based=zero_based,
+            verbose=verbose,
+        )
+        return _symbols_and_coords_to_atoms(aligned_symbols, aligned_coords), comment
+
+    raise ValueError(f"Unknown extract alignment mode: {mode}")
 
 
 def write_xyz(path: Path, atoms, title: str = ""):
@@ -217,12 +391,53 @@ def write_xyz(path: Path, atoms, title: str = ""):
             f.write(f"{sym:2s}  {float(x): .8f}  {float(y): .8f}  {float(z): .8f}\n")
 
 
-def export_selected_xyz(records, outdir: Path, ids=None, ids_file=None, top_n_dipole=None):
-    """
-    Export XYZ geometries (from OPT logs) for selected systems.
-    Selection = union of (ids, ids_file, top_n_dipole).
-    """
+def _candidate_fchk_paths(r) -> List[Path]:
+    paths: List[Path] = []
+    sysname = getattr(r, "system", "")
+
+    for attr in ("opt_log", "sp_neutral_log", "sp_anion_log", "sp_cation_log"):
+        log = getattr(r, attr, None)
+        if not log:
+            continue
+        p = Path(log)
+        try:
+            mol_dir = p.parents[2]
+        except IndexError:
+            continue
+        chk_dir = mol_dir / "chk"
+        if sysname:
+            paths.append(chk_dir / f"{sysname}.fchk")
+        paths.extend(sorted(chk_dir.glob("*.fchk")) if chk_dir.exists() else [])
+
+    unique: Dict[str, Path] = {}
+    for path in paths:
+        unique[str(path.resolve())] = path
+    return list(unique.values())
+
+
+def _mol_dir_from_record(r) -> Optional[Path]:
+    for attr in ("opt_log", "sp_neutral_log", "sp_anion_log", "sp_cation_log"):
+        log = getattr(r, attr, None)
+        if not log:
+            continue
+        p = Path(log)
+        try:
+            return p.parents[2]
+        except IndexError:
+            continue
+    return None
+
+
+def _selected_system_names(
+    records,
+    ids=None,
+    ids_file=None,
+    top_n_dipole=None,
+    extract_all: bool = False,
+):
     sel = set()
+    if extract_all:
+        sel.update(getattr(r, "system") for r in records)
     if ids:
         sel.update(ids)
 
@@ -247,6 +462,134 @@ def export_selected_xyz(records, outdir: Path, ids=None, ids_file=None, top_n_di
         for mu, r in sortable[:top_n_dipole]:
             sel.add(getattr(r, "system"))
 
+    return sel
+
+
+def ensure_fchk_for_records(
+    records,
+    *,
+    formchk_exec: str = "formchk",
+    force: bool = False,
+    ids=None,
+    ids_file=None,
+    top_n_dipole=None,
+    extract_all: bool = False,
+):
+    """Run Gaussian formchk for selected records when .fchk is missing/stale."""
+    sel = _selected_system_names(
+        records,
+        ids=ids,
+        ids_file=ids_file,
+        top_n_dipole=top_n_dipole,
+        extract_all=extract_all,
+    )
+    if not sel:
+        return {"created": 0, "skipped": 0, "missing_chk": 0}
+
+    created = 0
+    skipped = 0
+    missing_chk = 0
+
+    for r in records:
+        sysname = getattr(r, "system")
+        if sysname not in sel:
+            continue
+        mol_dir = _mol_dir_from_record(r)
+        if mol_dir is None:
+            missing_chk += 1
+            continue
+
+        chk_dir = mol_dir / "chk"
+        candidates = []
+        preferred = chk_dir / f"{sysname}.chk"
+        if preferred.exists():
+            candidates.append(preferred)
+        if chk_dir.exists():
+            candidates.extend(p for p in sorted(chk_dir.glob("*.chk")) if p not in candidates)
+        if not candidates:
+            missing_chk += 1
+            continue
+
+        chk = candidates[0]
+        fchk = chk.with_suffix(".fchk")
+        stale = fchk.exists() and chk.stat().st_mtime > fchk.stat().st_mtime
+        if fchk.exists() and not force and not stale:
+            skipped += 1
+            continue
+
+        subprocess.run([formchk_exec, str(chk), str(fchk)], check=True)
+        created += 1
+
+    return {"created": created, "skipped": skipped, "missing_chk": missing_chk}
+
+
+def _extract_geometry_for_record(
+    r,
+    *,
+    geometry_source: str = "auto",
+    orientation_block: str = "standard",
+):
+    if geometry_source in ("auto", "fchk"):
+        for fchk in _candidate_fchk_paths(r):
+            if not fchk.exists():
+                continue
+            atoms = parse_current_cartesian_from_fchk(fchk)
+            if atoms is not None:
+                return atoms, f"fchk:{fchk}"
+        if geometry_source == "fchk":
+            return None, ""
+
+    opt_log = getattr(r, "opt_log", None)
+    sp_log = getattr(r, "sp_neutral_log", None)
+    log_path = opt_log or sp_log
+    if not log_path:
+        return None, ""
+    opt_path = Path(log_path)
+    if not opt_path.exists():
+        return None, ""
+    text = _read_text_safe(opt_path)
+    atoms = parse_last_standard_orientation_from_log(text, orientation_block=orientation_block)
+    if atoms is None:
+        return None, ""
+    return atoms, f"log:{orientation_block}:{opt_path}"
+
+
+def export_selected_xyz(
+    records,
+    outdir: Path,
+    ids=None,
+    ids_file=None,
+    top_n_dipole=None,
+    extract_all: bool = False,
+    geometry_source: str = "auto",
+    orientation_block: str = "standard",
+    align_mode: str = "none",
+    force_inertia: bool = False,
+    force_inplane_inertia: bool = False,
+    plane_threshold: float = 0.01,
+    include_h_in_plane_fit: bool = False,
+    no_symmetry: bool = False,
+    symmetry_order: int = 0,
+    symmetry_threshold: float = 0.15,
+    symmetry_min_n: int = 3,
+    symmetry_max_n: int = 8,
+    align_indices: Optional[List[int]] = None,
+    prefer_axis_atoms: Optional[str] = None,
+    axis_indices: Optional[Tuple[int, int]] = None,
+    zero_based: bool = False,
+):
+    """
+    Export XYZ geometries (from OPT logs) for selected systems.
+    Selection = union of (ids, ids_file, top_n_dipole).
+    """
+    sel = _selected_system_names(
+        records,
+        ids=ids,
+        ids_file=ids_file,
+        top_n_dipole=top_n_dipole,
+        extract_all=extract_all,
+    )
+
     if not sel:
         return 0, 0
 
@@ -258,24 +601,33 @@ def export_selected_xyz(records, outdir: Path, ids=None, ids_file=None, top_n_di
         sysname = getattr(r, "system")
         if sysname not in sel:
             continue
-        opt_log = getattr(r, "opt_log", None)
-        sp_log = getattr(r, "sp_neutral_log", None)
-        # Prefer OPT geometry; fall back to SP neutral if OPT is missing.
-        log_path = opt_log or sp_log
-        if not log_path:
-            n_missing += 1
-            continue
-        opt_path = Path(log_path)
-        if not opt_path.exists():
-            n_missing += 1
-            continue
-        text = _read_text_safe(opt_path)
-        atoms = parse_last_standard_orientation_from_log(text)
+        atoms, source = _extract_geometry_for_record(
+            r,
+            geometry_source=geometry_source,
+            orientation_block=orientation_block,
+        )
         if atoms is None:
             n_missing += 1
             continue
+        atoms, align_note = _align_extracted_atoms(
+            atoms,
+            mode=align_mode,
+            force_inertia=force_inertia,
+            force_inplane_inertia=force_inplane_inertia,
+            plane_threshold=plane_threshold,
+            include_h_in_plane_fit=include_h_in_plane_fit,
+            no_symmetry=no_symmetry,
+            symmetry_order=symmetry_order,
+            symmetry_threshold=symmetry_threshold,
+            symmetry_min_n=symmetry_min_n,
+            symmetry_max_n=symmetry_max_n,
+            align_indices=align_indices,
+            prefer_axis_atoms=prefer_axis_atoms,
+            axis_indices=axis_indices,
+            zero_based=zero_based,
+        )
         outpath = outdir / f"{sysname}.xyz"
-        write_xyz(outpath, atoms, title=sysname)
+        write_xyz(outpath, atoms, title=f"{sysname} | source={source} | align={align_note}")
         n_written += 1
 
     return n_written, n_missing
@@ -504,6 +856,7 @@ def process_system(mol_dir: Path) -> Record:
 
 # ---------------- outputs ----------------
 def write_csv(records: List[Record], out_csv: Path) -> None:
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
     if not records:
         out_csv.write_text("")
         return
@@ -534,6 +887,7 @@ def _truncate_left(s: str, width: int) -> str:
     return f"...{s[-(width-3):]}"
 
 def write_dat_table(records: List[Record], out_dat: Path) -> None:
+    out_dat.parent.mkdir(parents=True, exist_ok=True)
     MAX_SYS_W = 100
     sys_w = 30
     if records:
@@ -1076,14 +1430,54 @@ def main():
                     help="Number of parallel workers to parse systems (default: min(8, CPU count)).")
     ap.add_argument("--no-progress", action="store_true",
                     help="Disable progress bar even if tqdm is available.")
+    ap.add_argument('--formchk', action='store_true',
+                    help='Before XYZ export, run formchk for selected systems when .fchk is missing or older than .chk.')
+    ap.add_argument('--formchk-force', action='store_true',
+                    help='With --formchk, overwrite existing .fchk files even if they are newer than .chk.')
+    ap.add_argument('--formchk-exec', type=str, default='formchk',
+                    help='Gaussian formchk executable name/path (default: formchk).')
     ap.add_argument('--extract-xyz', type=str, default=None,
-                    help='If set, export selected optimized XYZ geometries (from OPT log) into this folder.')
+                    help='If set, export selected optimized XYZ geometries into this folder.')
+    ap.add_argument('--extract-all', action='store_true',
+                    help='With --extract-xyz, export every parsed system.')
     ap.add_argument('--extract-ids', nargs='+', default=None,
                     help='One or more system IDs to export as XYZ (exact names as in summary).')
     ap.add_argument('--extract-ids-file', type=str, default=None,
                     help='Text file with system IDs to export (one per line).')
     ap.add_argument('--extract-top-n-dipole', type=int, default=None,
                     help='Export the top N systems with largest dipole_tot_D as XYZ.')
+    ap.add_argument('--extract-geometry-source', choices=['auto', 'fchk', 'log'], default='auto',
+                    help='Geometry source for XYZ export: prefer .fchk in auto mode, else Gaussian log.')
+    ap.add_argument('--extract-orientation-block', choices=['standard', 'input'], default='standard',
+                    help='When reading logs, prefer Gaussian Standard or Input orientation.')
+    ap.add_argument('--extract-align', choices=['none', 'center', 'shine'], default='none',
+                    help='Post-extraction recenter/alignment before writing XYZ.')
+    ap.add_argument('--extract-force-inertia', action='store_true',
+                    help='With --extract-align shine, skip symmetry detection and align by the inertia tensor.')
+    ap.add_argument('--extract-force-inplane-inertia', action='store_true',
+                    help='With --extract-align shine, fit the plane first and align the in-plane inertia axis to +X.')
+    ap.add_argument('--extract-plane-threshold', type=float, default=0.01,
+                    help='Planarity RMS threshold in Angstrom for --extract-align shine.')
+    ap.add_argument('--extract-include-h-in-plane-fit', action='store_true',
+                    help='Include H atoms when fitting the molecular plane for --extract-align shine.')
+    ap.add_argument('--extract-no-symmetry', action='store_true',
+                    help='Disable symmetry-based in-plane alignment for --extract-align shine.')
+    ap.add_argument('--extract-symmetry-order', type=int, default=0,
+                    help='Force C_N in-plane symmetry order for --extract-align shine (0=auto).')
+    ap.add_argument('--extract-symmetry-threshold', type=float, default=0.15,
+                    help='Angular structure-factor threshold for symmetry alignment.')
+    ap.add_argument('--extract-symmetry-min-n', type=int, default=3,
+                    help='Minimum C_N order used by automatic symmetry alignment.')
+    ap.add_argument('--extract-symmetry-max-n', type=int, default=8,
+                    help='Maximum C_N order tested by automatic symmetry alignment.')
+    ap.add_argument('--extract-align-atoms', nargs='+', default=None,
+                    help='Atom selection used as plane/axis reference for --extract-align shine, e.g. 1-20 or 1 2 3.')
+    ap.add_argument('--extract-prefer-axis-atoms', type=str, default=None,
+                    help='Fallback in-plane axis element for --extract-align shine, e.g. F or Br.')
+    ap.add_argument('--extract-axis-indices', nargs=2, type=int, default=None,
+                    help='Fallback in-plane axis atom pair for --extract-align shine.')
+    ap.add_argument('--extract-zero-based', action='store_true',
+                    help='Interpret --extract-axis-indices as zero-based.')
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
@@ -1144,12 +1538,26 @@ def main():
     out_dat = Path(args.dat).resolve()
 
     write_csv(records, out_csv)
+    out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps([asdict(r) for r in records], indent=2))
     write_dat_table(records, out_dat)
 
 
     # Optional XYZ export (optimized geometries)
     if getattr(args, "extract_xyz", None):
+        if getattr(args, "formchk", False):
+            stats = ensure_fchk_for_records(
+                records,
+                formchk_exec=str(getattr(args, "formchk_exec", "formchk")),
+                force=bool(getattr(args, "formchk_force", False)),
+                ids=getattr(args, "extract_ids", None),
+                ids_file=getattr(args, "extract_ids_file", None),
+                top_n_dipole=getattr(args, "extract_top_n_dipole", None),
+                extract_all=bool(getattr(args, "extract_all", False)),
+            )
+            print(
+                "[FCHK] created={created}  skipped={skipped}  missing_chk={missing_chk}".format(**stats)
+            )
         outdir_xyz = Path(args.extract_xyz)
         n_written, n_missing = export_selected_xyz(
             records,
@@ -1157,6 +1565,23 @@ def main():
             ids=getattr(args, "extract_ids", None),
             ids_file=getattr(args, "extract_ids_file", None),
             top_n_dipole=getattr(args, "extract_top_n_dipole", None),
+            extract_all=bool(getattr(args, "extract_all", False)),
+            geometry_source=str(getattr(args, "extract_geometry_source", "auto")),
+            orientation_block=str(getattr(args, "extract_orientation_block", "standard")),
+            align_mode=str(getattr(args, "extract_align", "none")),
+            force_inertia=bool(getattr(args, "extract_force_inertia", False)),
+            force_inplane_inertia=bool(getattr(args, "extract_force_inplane_inertia", False)),
+            plane_threshold=float(getattr(args, "extract_plane_threshold", 0.01)),
+            include_h_in_plane_fit=bool(getattr(args, "extract_include_h_in_plane_fit", False)),
+            no_symmetry=bool(getattr(args, "extract_no_symmetry", False)),
+            symmetry_order=int(getattr(args, "extract_symmetry_order", 0)),
+            symmetry_threshold=float(getattr(args, "extract_symmetry_threshold", 0.15)),
+            symmetry_min_n=int(getattr(args, "extract_symmetry_min_n", 3)),
+            symmetry_max_n=int(getattr(args, "extract_symmetry_max_n", 8)),
+            align_indices=_parse_atom_selection(getattr(args, "extract_align_atoms", None)),
+            prefer_axis_atoms=getattr(args, "extract_prefer_axis_atoms", None),
+            axis_indices=tuple(getattr(args, "extract_axis_indices", None) or ()) or None,
+            zero_based=bool(getattr(args, "extract_zero_based", False)),
         )
         print(f"[XYZ] wrote={n_written}  missing_or_unparsed={n_missing}  outdir={outdir_xyz}")
     print(f"[OK] Systems parsed: {len(records)}")
@@ -1181,4 +1606,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

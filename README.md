@@ -38,6 +38,16 @@ shine gaussian plot cfg.yml
 shine octopus pp cfg.yml
 shine octopus plot cfg.yml
 
+# Export optimized Gaussian geometries with SHINE recentering/alignment.
+python -m shine.backends.gaussian.postprocess \
+  --root wf_gaussian_core_frozen \
+  --extract-xyz optimized_geometries/core_frozen \
+  --extract-all \
+  --extract-geometry-source auto \
+  --extract-orientation-block input \
+  --extract-align shine \
+  --extract-align-atoms 1-20
+
 # Run the chi2 SHG model end to end.
 shine chi2 run pp.yml
 
@@ -176,6 +186,14 @@ pristine molecule whose raw geometry gives a small numerical dipole.
 Gaussian workflow generation also supports constrained pre-relaxations through
 `gaussian.optimization.freeze_atoms` and raw `modredundant` lines, which are
 written to the `stage_opt` input as Gaussian `Opt=ModRedundant` constraints.
+When `gaussian.postprocess.extract_xyz` is set, the generated Gaussian workflow
+also includes `postprocess_completed_opt.sh/.py`; with
+`gaussian.postprocess.auto_after_opt: true`, each successful optimization runs
+`formchk` and immediately exports the optimized XYZ using the same `.fchk`-first
+and deterministic alignment settings used by `shine gaussian pp`.
+For already completed workflows, set `gaussian.postprocess.formchk: true` or
+pass `--formchk` to the Gaussian postprocessor to create missing/stale `.fchk`
+files before XYZ extraction.
 
 For substrate responses from other codes, set
 `chi2.substrate.type: external_data` and select the file/code convention with

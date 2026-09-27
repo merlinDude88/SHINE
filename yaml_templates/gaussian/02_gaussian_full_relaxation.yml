@@ -48,9 +48,26 @@ gaussian:
       pg: null
 
   chk_management:
-    write_fchk: false
+    write_fchk: true
     keep_chk: true
     compress_chk: false
+
+  postprocess:
+    auto_after_opt: true                  # run optimized-XYZ extraction after successful opt
+    auto_after_opt_strict: true           # fail the job if automatic extraction fails
+    formchk: true                         # manual pp creates missing/stale .fchk before XYZ export
+    formchk_exec: formchk
+    csv: wf_gaussian_full_relax/gaussian_summary.csv
+    json: wf_gaussian_full_relax/gaussian_summary.json
+    dat: wf_gaussian_full_relax/gaussian_summary.dat
+    extract_xyz: optimized_geometries/full_relax
+    extract_all: true
+    extract_geometry_source: auto          # .fchk first; log fallback
+    extract_orientation_block: input       # used only for log fallback
+    extract_align: shine                   # none | center | shine
+    extract_force_inplane_inertia: true    # robust long-axis convention for planar cores
+    extract_align_atoms: "1-20"            # adapt to the molecular core
+    extract_plane_threshold: 0.05
 
   mult_neutral: 1
   mult_anion: 2

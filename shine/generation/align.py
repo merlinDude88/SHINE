@@ -47,6 +47,10 @@ The procedure has two stages:
           Fallback.  The farthest pair among non-hydrogen atoms.
 
       Use ``--no-symmetry`` / ``no_symmetry=True`` to always use (b)/(c).
+      Use ``--force-inplane-inertia`` / ``force_inplane_inertia=True`` to
+      fit the molecular plane first and then align the in-plane principal
+      axis of the selected atoms to +X.  This is useful for elongated
+      molecular cores whose substituents can trigger pseudo-C_n scores.
       Use ``--symmetry-order N`` / ``symmetry_order=N`` to force a
       specific n.
 """
@@ -165,6 +169,30 @@ def farthest_pair_vector(coords, indices, use_xy=True):
     return coords[j] - coords[i]
 
 
+def inplane_principal_axis_vector(coords, indices, masses):
+    """Major in-plane principal axis for a selected atom pool."""
+    idx = np.array(indices, dtype=int)
+    if len(idx) < 2:
+        raise ValueError("Need >= 2 atoms to define an in-plane inertia axis.")
+    pts = np.asarray(coords[idx, :2], dtype=float)
+    w = np.asarray(masses[idx], dtype=float)
+    wsum = float(w.sum())
+    if wsum <= 1e-30:
+        w = np.ones(len(idx), dtype=float)
+        wsum = float(w.sum())
+    cen = (pts * w[:, None]).sum(axis=0) / wsum
+    x = pts - cen
+    cov = (x * w[:, None]).T @ x
+    vals, vecs = np.linalg.eigh(cov)
+    vec = vecs[:, int(np.argmax(vals))]
+    if np.linalg.norm(vec) < 1e-14:
+        return farthest_pair_vector(coords, idx, use_xy=True)[:2]
+    # Deterministic sign: the dominant Cartesian component is positive.
+    if vec[int(np.argmax(np.abs(vec)))] < 0:
+        vec *= -1.0
+    return vec
+
+
 def inertia_tensor_mass_weighted(atoms, coords):
     m = np.array([atomic_mass(a) for a in atoms], dtype=float)
     x, y, z = coords[:, 0], coords[:, 1], coords[:, 2]
@@ -190,6 +218,18 @@ def deterministic_right_handed_frame(V):
 def align_by_inertia(atoms, coords):
     _, V = np.linalg.eigh(inertia_tensor_mass_weighted(atoms, coords))
     return coords @ deterministic_right_handed_frame(V)
+
+
+def _coerce_indices(indices, natoms: int, *, zero_based: bool = False):
+    if indices is None:
+        return None
+    out = []
+    for idx in indices:
+        i = int(idx) if zero_based else int(idx) - 1
+        if not (0 <= i < natoms):
+            raise ValueError(f"alignment atom index out of range: {idx} (natoms={natoms})")
+        out.append(i)
+    return sorted(set(out))
 
 
 # ── symmetry detection ────────────────────────────────────────────────────────
@@ -270,8 +310,10 @@ def _do_align(
     coords,
     *,
     force_inertia=False,
+    force_inplane_inertia=False,
     plane_threshold=0.01,
     include_h_in_plane_fit=False,
+    align_indices=None,
     # in-plane symmetry
     no_symmetry=False,
     symmetry_order=0,
@@ -291,14 +333,26 @@ def _do_align(
             print(msg)
 
     masses = np.array([atomic_mass(a) for a in atoms], dtype=float)
+    ref_idx = sorted(set(int(i) for i in align_indices)) if align_indices is not None else None
+    if ref_idx is not None:
+        if not ref_idx:
+            raise ValueError("align_indices cannot be empty.")
+        if min(ref_idx) < 0 or max(ref_idx) >= len(atoms):
+            raise ValueError("align_indices out of range.")
 
     # ── planarity / Stage 1 ──────────────────────────────────────────────────
-    fit_idx = (
-        list(range(len(atoms)))
-        if include_h_in_plane_fit
-        else ([i for i, a in enumerate(atoms) if a.upper() != "H"]
-              or list(range(len(atoms))))
-    )
+    if ref_idx is not None:
+        fit_idx = ref_idx
+        axis_pool_idx = ref_idx
+        _info(f"[geo_align] Using {len(ref_idx)} reference atoms for plane/axis alignment.")
+    else:
+        fit_idx = (
+            list(range(len(atoms)))
+            if include_h_in_plane_fit
+            else ([i for i, a in enumerate(atoms) if a.upper() != "H"]
+                  or list(range(len(atoms))))
+        )
+        axis_pool_idx = fit_idx
 
     if force_inertia:
         _info("[geo_align] Inertia-tensor alignment (forced).")
@@ -316,9 +370,10 @@ def _do_align(
     coords_xy = rotate_plane_normal_to_z(coords, normal)
 
     # ── in-plane inertia degeneracy check (informational) ────────────────────
-    x2, y2 = coords_xy[:, 0], coords_xy[:, 1]
-    Ixx = float(np.sum(masses * y2**2))
-    Iyy = float(np.sum(masses * x2**2))
+    x2, y2 = coords_xy[axis_pool_idx, 0], coords_xy[axis_pool_idx, 1]
+    m_axis = masses[axis_pool_idx]
+    Ixx = float(np.sum(m_axis * y2**2))
+    Iyy = float(np.sum(m_axis * x2**2))
     avg_I = (Ixx + Iyy) / 2.0
     deg_rel = abs(Ixx - Iyy) / max(avg_I, 1e-10)
     if deg_rel < 0.02:
@@ -327,21 +382,33 @@ def _do_align(
               "Inertia-based in-plane orientation is undefined.")
 
     # ── Stage 2: in-plane rotation ────────────────────────────────────────────
+    if force_inplane_inertia:
+        vec = inplane_principal_axis_vector(coords_xy, axis_pool_idx, masses)
+        coords_final = rotate_vector_in_xy_to_x(coords_xy, vec[:2])
+        coords_final[np.abs(coords_final) < 1e-12] = 0.0
+        comment = "Aligned planar molecule (plane→XY, in-plane inertia axis→+X)"
+        _info("[geo_align] In-plane: principal inertia axis → +X.")
+        return coords_final, comment
 
-    # Always compute symmetry; used either for auto-detect or for reporting
-    sym_n, sym_angle, sym_score = detect_symmetry_order_2d(
-        coords_xy[:, :2], masses,
-        max_n=symmetry_max_n,
-        score_threshold=symmetry_threshold,
-    )
+    # Always compute symmetry; used either for auto-detect or for reporting.
+    # Very small reference pools can spuriously satisfy high-order angular
+    # structure factors, so require at least symmetry_min_n atoms.
+    if len(axis_pool_idx) >= max(3, int(symmetry_min_n)):
+        sym_n, sym_angle, sym_score = detect_symmetry_order_2d(
+            coords_xy[axis_pool_idx, :2], masses[axis_pool_idx],
+            max_n=symmetry_max_n,
+            score_threshold=symmetry_threshold,
+        )
+    else:
+        sym_n, sym_angle, sym_score = 1, 0.0, 0.0
 
     # ── decide which mode to use ──────────────────────────────────────────────
     if symmetry_order > 0:
         # User forced a specific Cn: recompute axis angle for that n
         # Use mass×r weighting (same as detect_symmetry_order_2d)
-        phi = np.arctan2(coords_xy[:, 1], coords_xy[:, 0])
-        r   = np.linalg.norm(coords_xy[:, :2], axis=1)
-        mr  = masses * r
+        phi = np.arctan2(coords_xy[axis_pool_idx, 1], coords_xy[axis_pool_idx, 0])
+        r   = np.linalg.norm(coords_xy[axis_pool_idx, :2], axis=1)
+        mr  = masses[axis_pool_idx] * r
         w   = mr / max(mr.sum(), 1e-30)
         Z = np.sum(w * np.exp(1j * symmetry_order * phi))
         sym_n = symmetry_order
@@ -390,17 +457,17 @@ def _do_align(
 
         elif prefer_axis_atoms:
             elem = prefer_axis_atoms
-            idx = [i for i, a in enumerate(atoms) if a == elem]
+            idx = [i for i in axis_pool_idx if atoms[i] == elem]
             if len(idx) < 2:
                 _info(f"[geo_align] Not enough {elem} atoms; using heavy-atom pair.")
-                idx = [i for i, a in enumerate(atoms) if a.upper() != "H"] or list(range(len(atoms)))
+                idx = [i for i in axis_pool_idx if atoms[i].upper() != "H"] or list(axis_pool_idx)
             vec = farthest_pair_vector(coords_xy, idx, use_xy=True)
             src = f"farthest {elem}–{elem} pair"
             _info(f"[geo_align] In-plane axis: {src}.")
 
         else:
-            idx = ([i for i, a in enumerate(atoms) if a.upper() != "H"]
-                   or list(range(len(atoms))))
+            idx = ([i for i in axis_pool_idx if atoms[i].upper() != "H"]
+                   or list(axis_pool_idx))
             vec = farthest_pair_vector(coords_xy, idx, use_xy=True)
             src = "farthest heavy pair"
             _info(f"[geo_align] In-plane axis: {src}.")
@@ -448,9 +515,13 @@ Examples:
 
     pg = ap.add_argument_group("Planarity / Stage-1")
     pg.add_argument("--force-inertia",        action="store_true")
+    pg.add_argument("--force-inplane-inertia", action="store_true",
+                    help="Fit plane first, then align selected atoms' in-plane principal axis to +X.")
     pg.add_argument("--plane-threshold",      type=float, default=0.01,
                     metavar="Å")
     pg.add_argument("--include-h-in-plane-fit", action="store_true")
+    pg.add_argument("--align-atoms", nargs="+", type=int,
+                    help="Optional atom indices used as the plane/axis reference.")
 
     sg = ap.add_argument_group("In-plane symmetry alignment (Stage-2, new)")
     sg.add_argument("--no-symmetry",          action="store_true",
@@ -474,12 +545,15 @@ Examples:
 
     atoms, coords = read_xyz(args.input)
     coords = center_at_com(atoms, coords)
+    align_indices = _coerce_indices(args.align_atoms, len(atoms), zero_based=args.zero_based)
 
     aligned, comment = _do_align(
         atoms, coords,
         force_inertia=args.force_inertia,
+        force_inplane_inertia=args.force_inplane_inertia,
         plane_threshold=args.plane_threshold,
         include_h_in_plane_fit=args.include_h_in_plane_fit,
+        align_indices=align_indices,
         no_symmetry=args.no_symmetry,
         symmetry_order=args.symmetry_order,
         symmetry_threshold=args.symmetry_threshold,
@@ -501,13 +575,73 @@ if __name__ == "__main__":
 
 # ─── Public API ───────────────────────────────────────────────────────────────
 
+def align_atoms(
+    atoms,
+    coords,
+    *,
+    recenter: bool = True,
+    force_inertia: bool = False,
+    force_inplane_inertia: bool = False,
+    plane_threshold: float = 0.01,
+    include_h_in_plane_fit: bool = False,
+    align_indices: Optional[list] = None,
+    # symmetry
+    no_symmetry: bool = False,
+    symmetry_order: int = 0,
+    symmetry_threshold: float = 0.15,
+    symmetry_min_n: int = 3,
+    symmetry_max_n: int = 8,
+    # legacy
+    prefer_axis_atoms: Optional[str] = None,
+    axis_indices: Optional[tuple] = None,
+    zero_based: bool = False,
+    verbose: bool = True,
+) -> tuple:
+    """Align an in-memory molecular geometry deterministically.
+
+    This is the programmatic counterpart of :func:`align_geometry`; it is used
+    by backends that extract coordinates directly from electronic-structure
+    outputs and should not need to write a temporary XYZ file first.
+
+    Returns
+    -------
+    atoms, aligned_coords, comment
+    """
+    coords = np.asarray(coords, dtype=float)
+    if recenter:
+        coords = center_at_com(atoms, coords)
+    align_indices_zb = _coerce_indices(align_indices, len(atoms), zero_based=zero_based)
+
+    aligned, comment = _do_align(
+        atoms,
+        coords,
+        force_inertia=force_inertia,
+        force_inplane_inertia=force_inplane_inertia,
+        plane_threshold=plane_threshold,
+        include_h_in_plane_fit=include_h_in_plane_fit,
+        align_indices=align_indices_zb,
+        no_symmetry=no_symmetry,
+        symmetry_order=symmetry_order,
+        symmetry_threshold=symmetry_threshold,
+        symmetry_min_n=symmetry_min_n,
+        symmetry_max_n=symmetry_max_n,
+        prefer_axis_atoms=prefer_axis_atoms,
+        axis_indices=axis_indices,
+        zero_based=zero_based,
+        verbose=verbose,
+    )
+    return list(atoms), aligned, comment
+
+
 def align_geometry(
     input_path: str,
     output_path: Optional[str] = None,
     *,
     force_inertia: bool = False,
+    force_inplane_inertia: bool = False,
     plane_threshold: float = 0.01,
     include_h_in_plane_fit: bool = False,
+    align_indices: Optional[list] = None,
     # symmetry
     no_symmetry: bool = False,
     symmetry_order: int = 0,
@@ -527,8 +661,11 @@ def align_geometry(
     input_path          : path to input XYZ file
     output_path         : if given, write aligned structure here
     force_inertia       : skip planarity check; always use inertia alignment
+    force_inplane_inertia : fit plane, then align selected atoms' in-plane
+                            principal axis to +X
     plane_threshold     : RMS threshold (Å) for planarity (default 0.01)
     include_h_in_plane_fit : include H in best-fit plane
+    align_indices      : optional atom subset used to define plane and axes
     no_symmetry         : disable symmetry alignment; use farthest-pair
     symmetry_order      : force specific C_n (0 = auto)
     symmetry_threshold  : |Z_n| threshold for auto-detection (default 0.15)
@@ -546,12 +683,15 @@ def align_geometry(
     """
     atoms, coords = read_xyz(input_path)
     coords = center_at_com(atoms, coords)
+    align_indices_zb = _coerce_indices(align_indices, len(atoms), zero_based=zero_based)
 
     aligned, comment = _do_align(
         atoms, coords,
         force_inertia=force_inertia,
+        force_inplane_inertia=force_inplane_inertia,
         plane_threshold=plane_threshold,
         include_h_in_plane_fit=include_h_in_plane_fit,
+        align_indices=align_indices_zb,
         no_symmetry=no_symmetry,
         symmetry_order=symmetry_order,
         symmetry_threshold=symmetry_threshold,
