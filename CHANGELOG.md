@@ -2,6 +2,23 @@
 
 Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
 
+## v3.6 (in progress, branch `release/v3.6`)
+
+- **Fixed: incomplete sum-over-states expression for beta.** All SOS paths
+  (`chi2_model._try_load_sos_beta`, `tensor.beta_sos_casida`,
+  `tensor.compare_sos_vs_twolevel`) evaluated only the first Orr-Ward term
+  (output index on the left), symmetrised over the two input indices. The
+  complete expression sums over the six permutations of (i,-2w), (j,w), (k,w).
+  New shared function `tensor.orr_ward_shg()` implements it (Taylor convention;
+  static limit fully permutation symmetric; two-level limit
+  6|mu|^2 dmu E^2/((E^2-w^2)(E^2-4w^2))). Effect on the published F4/F6 data:
+  overall factor ~6, and for SA-F6 also a different tensor shape (overlap 0.78).
+  The old assembly stays available as `chi2.sos_expression: legacy_single_term`
+  to reproduce published numbers; the default is `full`.
+- Tests: `tests/test_sos_orr_ward.py` (two-level limit at several frequencies,
+  Kleinman symmetry at w=0, equality with the permutation sum, legacy
+  reproduction, input validation).
+
 ## Unreleased
 
 - Added reusable `shine analysis` commands for paper-style post-processing

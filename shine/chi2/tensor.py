@@ -84,6 +84,63 @@ _EPS0_SI   = 8.854187817e-12   # ε₀ in F/m
 # Euler rotation matrix (ZYZ convention, mol → lab)
 # ---------------------------------------------------------------------------
 
+
+# ---------------------------------------------------------------------------
+# Orr-Ward sum-over-states for SHG (shared by all SOS paths)
+# ---------------------------------------------------------------------------
+
+SOS_EXPRESSIONS = ("full", "legacy_single_term")
+
+
+def orr_ward_shg(mu_ge, mu_bar, E, omega_eV=0.0, gamma_eV=0.0, expression="full"):
+    """First hyperpolarizability beta_ijk(-2w; w, w) from a sum over states.
+
+    Parameters
+    ----------
+    mu_ge  : (N, 3) ground->excited transition dipoles <g|mu|n>.
+    mu_bar : (3, N, N) dipole-subtracted excited->excited matrix elements
+             <n|mu_j|m> - delta_nm <g|mu_j|g>  (real symmetric in n, m).
+    E      : (N,) excitation energies (same energy unit as omega_eV, gamma_eV).
+    omega_eV, gamma_eV : fundamental photon energy and uniform damping.
+    expression :
+        ``"full"`` (default): complete Orr-Ward expression, i.e. the sum over the
+        six permutations of the pairs (i,-2w), (j,w), (k,w):
+
+            beta_ijk = P_{jk} sum_nm [ mu^i_gn mubar^j_nm mu^k_mg / ((E_n-2w)(E_m-w))
+                                     + mu^j_gn mubar^i_nm mu^k_mg / ((E_n+w)(E_m-w))
+                                     + mu^j_gn mubar^k_nm mu^i_mg / ((E_n+w)(E_m+2w)) ]
+
+        with E_n -> E_n - i*gamma.  Taylor convention (mu = mu0 + alpha F +
+        1/2 beta F F): the two-level limit is
+        6 |mu_ge|^2 dmu E^2 / ((E^2-w^2)(E^2-4w^2)), and at w = 0 the tensor is
+        fully permutation symmetric (Kleinman).  Directly comparable with
+        finite-field and Sternheimer/CPKS beta.
+        ``"legacy_single_term"``: the expression used up to SHINE v3.5 and in the
+        NOA_v2_3_pkg production runs (first term only, symmetrised over j, k).
+        It is ~1/6 of the Taylor beta and is not permutation symmetric; keep it
+        only to reproduce published numbers.
+    """
+    mu_ge = np.asarray(mu_ge, dtype=float)
+    mu_bar = np.asarray(mu_bar, dtype=float)
+    E = np.asarray(E, dtype=float)
+    w = float(omega_eV)
+    g = float(gamma_eV)
+    if expression == "legacy_single_term":
+        D = (E[:, None] - 2 * w - 1j * g) * (E[None, :] - w - 1j * g)
+        T = np.einsum("ni,jnm,mk->ijk", mu_ge, mu_bar / D, mu_ge)
+        return (T + T.transpose(0, 2, 1)) / 2
+    if expression != "full":
+        raise ValueError(f"unknown SOS expression {expression!r}; use one of {SOS_EXPRESSIONS}")
+    Et = E - 1j * g
+    D1 = (Et[:, None] - 2 * w) * (Et[None, :] - w)
+    D2 = (Et[:, None] + w) * (Et[None, :] - w)
+    D3 = (Et[:, None] + w) * (Et[None, :] + 2 * w)
+    T1 = np.einsum("ni,jnm,mk->ijk", mu_ge, mu_bar / D1, mu_ge)   # i left,  j mid, k right
+    T2 = np.einsum("nj,inm,mk->ijk", mu_ge, mu_bar / D2, mu_ge)   # j left,  i mid, k right
+    T3 = np.einsum("nj,knm,mi->ijk", mu_ge, mu_bar / D3, mu_ge)   # j left,  k mid, i right
+    beta = T1 + T2 + T3
+    return beta + beta.transpose(0, 2, 1)                          # the three j<->k partners
+
 def _euler_rotation(theta_deg: float,
                     phi_deg:   float,
                     psi_deg:   float = 0.0) -> np.ndarray:
@@ -197,6 +254,7 @@ def beta_sos_casida(
     omega_eV:   float = 0.0,
     gamma_eV:   float = 0.05,
     f_thresh:   float = 1e-4,
+    expression: str   = "full",
 ) -> np.ndarray:
     """Full sum-over-states (SOS) molecular β tensor from Casida data.
 
@@ -317,21 +375,10 @@ def beta_sos_casida(
         B = np.einsum('nia,ij->nja', X, mu_oo[:, :, j])   # (N, n_occ, n_virt)
         mu_bar_all[j] -= np.einsum('nja,mja->nm', B, X)   # OO (minus sign)
 
-    # ── SOS energy denominators ──────────────────────────────────────────
+    # ── Orr-Ward assembly (full permutation sum by default) ──────────────
     E_arr = np.array([s[1] for s in avail])
-    D = ((E_arr[:, None] - 2*omega_eV - 1j*gamma_eV) *
-         (E_arr[None, :] -   omega_eV - 1j*gamma_eV))     # (N, N)
-
-    # ── Assemble beta_ijk ────────────────────────────────────────────────
-    beta = np.zeros((3, 3, 3), dtype=complex)
-    for i in range(3):
-        for j in range(3):
-            W = mu_bar_all[j] / D                          # (N, N)
-            for k in range(3):
-                beta[i, j, k] = np.einsum('n,nm,m->',
-                                           mu_ge_vecs[:, i], W,
-                                           mu_ge_vecs[:, k])
-    return beta
+    return orr_ward_shg(mu_ge_vecs[:N], mu_bar_all, E_arr, omega_eV, gamma_eV,
+                        expression=expression)
 
 
 # ---------------------------------------------------------------------------
@@ -955,6 +1002,7 @@ def compare_sos_vs_twolevel(
     omega_eV:   float = 0.0,
     gamma_eV:   float = 0.05,
     f_thresh:   float = 1e-3,
+    expression: str   = "full",
 ) -> dict:
     """Compare the full SOS β tensor against the two-level (diagonal Δμ only) approximation.
 
@@ -1013,31 +1061,15 @@ def compare_sos_vs_twolevel(
         np.fill_diagonal(mu_bar_od[j], 0.0)
     offdiag_rms = float(np.sqrt(np.mean(mu_bar_od**2)))
 
-    # Denominators
-    D_nm = (E_arr[:,None] - 2*omega_eV - 1j*gamma_eV) * \
-           (E_arr[None,:] -   omega_eV - 1j*gamma_eV)
-
-    # Full SOS
-    beta_full = np.zeros((3,3,3), dtype=complex)
-    for i in range(3):
-        for j in range(3):
-            W = mu_bar_all[j] / D_nm
-            for k in range(3):
-                beta_full[i,j,k] = np.einsum('n,nm,m->', mu_ge[:,i], W, mu_ge[:,k])
-    beta_full = (beta_full + beta_full.transpose(0,2,1)) / 2
+    # Full SOS (Orr-Ward, all permutations unless the legacy expression is requested)
+    beta_full = orr_ward_shg(mu_ge, mu_bar_all, E_arr, omega_eV, gamma_eV, expression=expression)
 
     # Two-level (diagonal mu_bar only)
     mu_bar_diag = np.zeros((3, N, N), dtype=float)
     for j in range(3):
         np.fill_diagonal(mu_bar_diag[j], delta_mu[:,j])
 
-    beta_tl = np.zeros((3,3,3), dtype=complex)
-    for i in range(3):
-        for j in range(3):
-            W = mu_bar_diag[j] / D_nm
-            for k in range(3):
-                beta_tl[i,j,k] = np.einsum('n,nm,m->', mu_ge[:,i], W, mu_ge[:,k])
-    beta_tl = (beta_tl + beta_tl.transpose(0,2,1)) / 2
+    beta_tl = orr_ward_shg(mu_ge, mu_bar_diag, E_arr, omega_eV, gamma_eV, expression=expression)
 
     norm_full = float(np.linalg.norm(beta_full))
     norm_tl   = float(np.linalg.norm(beta_tl))

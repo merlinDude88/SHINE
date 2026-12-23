@@ -60,6 +60,7 @@ _DEFAULTS = {
     "dpi":             150,
     "use_sos":         True,    # try full SOS if Casida data available
     "include_efish":   True,    # include chi2_EFISH from molecular dipole + substrate chi3
+    "sos_expression":  "full",  # Orr-Ward assembly: "full" (all permutations) | "legacy_single_term"
     "f_thresh":        0.001,   # min oscillator strength for SOS states
     "sos_max_states":  None,    # optional cap on number of SOS states (top by oscillator strength)
     "jobs":            1,       # parallel workers for chi2 tensor assembly
@@ -150,6 +151,7 @@ chi2:
   gamma_CT_eV: 0.10            # CT state linewidth (eV)
   use_sos: true                # use full SOS beta if Casida data available
   include_efish: true          # include EFISH from permanent dipole + substrate chi3
+  sos_expression: full         # Orr-Ward SOS: full (all permutations, Taylor convention) | legacy_single_term (pre-v3.6, published paper)
   f_thresh: 0.001              # min oscillator strength for SOS states
   sos_max_states: null         # optional cap on SOS states (top by oscillator strength)
   jobs: 1                      # parallel workers for chi2 tensor assembly
@@ -343,7 +345,8 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         beta_sos_result, sos_vs_tl_result = _try_load_sos_beta(
             cfg, verbosity, float(p["omega_eV"]), float(p["gamma_eV"]),
             float(p["f_thresh"]), inner_progress,
-            None if p["sos_max_states"] is None else int(p["sos_max_states"])
+            None if p["sos_max_states"] is None else int(p["sos_max_states"]),
+            sos_expression=str(p.get("sos_expression", "full")),
         )
         if beta_sos_result is not None:
             _log(verbosity, f"  Full SOS β loaded: |beta|_Frob = "
@@ -720,8 +723,13 @@ def _try_load_sos_beta(
     f_thresh:  float,
     progress:  bool = False,
     max_states: Optional[int] = None,
+    sos_expression: str = "full",
 ) -> tuple:
     """Attempt to load full SOS β from Casida data.
+
+    ``sos_expression`` selects the Orr-Ward assembly: ``"full"`` (default,
+    all permutations, Taylor convention) or ``"legacy_single_term"`` (the
+    pre-v3.6 / published-paper expression; reproduction only).
 
     Returns (beta_mol, sos_vs_tl_dict) where beta_mol is (3,3,3) complex ndarray,
     or (None, None) if data not found.
@@ -835,17 +843,11 @@ def _try_load_sos_beta(
             B = np.einsum("nia,ij->nja", C_sel, d_oo[j])
             mu_bar[j] -= np.einsum("nja,mja->nm", B, C_sel)
 
-        # Full SOS β
-        D_nm = ((omega_arr[:, None] - 2*omega_eV - 1j*gamma_eV) *
-                (omega_arr[None, :] -   omega_eV - 1j*gamma_eV))
-        beta_sos = np.zeros((3, 3, 3), dtype=complex)
-        for i in range(3):
-            for j in range(3):
-                W = mu_bar[j] / D_nm
-                for k in range(3):
-                    beta_sos[i, j, k] = np.einsum("n,nm,m->",
-                                                   mu_ge[:, i], W, mu_ge[:, k])
-        beta_sos = (beta_sos + beta_sos.transpose(0, 2, 1)) / 2
+        # Full SOS β (complete Orr-Ward permutation sum unless legacy is requested)
+        from .tensor import orr_ward_shg
+        beta_sos = orr_ward_shg(mu_ge, mu_bar, omega_arr, omega_eV, gamma_eV,
+                                expression=sos_expression)
+        _log(verbose, f"  SOS: Orr-Ward expression = {sos_expression}")
 
         # Two-level comparison
         sos_vs_tl = compare_sos_vs_twolevel(
@@ -853,6 +855,7 @@ def _try_load_sos_beta(
             d_vv.transpose(1, 2, 0),
             d_oo.transpose(1, 2, 0),
             omega_eV=omega_eV, gamma_eV=gamma_eV, f_thresh=f_thresh,
+            expression=sos_expression,
         )
 
         return beta_sos, sos_vs_tl
