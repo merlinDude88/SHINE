@@ -2,7 +2,38 @@
 
 Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
 
-## v3.6 (in progress, branch `release/v3.6`)
+## v4.0 (in progress, branch `release/v4.0`)
+
+- **New: EFISH v2** (`shine/chi2/efish.py`, `chi2.efish.model`).
+  `charge_transfer`: a ground-state charge transfer Delta_q per molecule gives a
+  charge sheet sigma = N_s Delta_q e and a static field in the substrate,
+  <E_z> = -f sigma / (eps0 eps_perp) with f = 1/2 (countercharge spread through
+  the layer, default), 1 (at the far side) or 0 (at the near surface).
+  chi2_EFISH = K chi3_ijkz E_z with K = 3 (Boyd convention, configurable).
+  SI units only; needs `substrate.chi3_sheet_scale_m3_per_V2`. Delta_q from
+  YAML (scalar or per molecule) or a descriptor column `delta_q`.
+  The legacy dipole term (F = N_s mu / eps) is kept as `legacy_dipole`, in model
+  units only. A uniform neutral dipole layer has no q = 0 field, so the
+  legacy term has no physical counterpart.
+- **Changed default: EFISH is off** unless `chi2.efish.model` or
+  `include_efish: true` is given. To reproduce published runs add
+  `include_efish: true` (with the v3.6 legacy switches).
+- **Fixed: plots ignored `include_efish: false`.** Polar plots that recompute
+  tensors (theta scans, random-Euler orientation averages) always included
+  the legacy EFISH term. The EFISH model now travels with each row
+  (`efish_model`), so plots and run agree.
+- **New: ensemble averaging** (`shine/chi2/ensemble.py`, `chi2.ensemble`):
+  `single`, `domains` (z-preserving substrate group: C3v for D3h/D3d/C3v,
+  C6v for D6h/C6v), `random_azimuth`, plus Gaussian tilt/roll disorder
+  (Gauss-Hermite), coherent or incoherent. Writes
+  `chi2_ensemble_summary.csv` (I_max, I_min, mean, contrast, phi at max per
+  channel) and `chi2_ensemble_patterns.npz`. Verified: random azimuth removes
+  the in-plane molecule/substrate cross term on D3h; epitaxial domains keep it.
+- Docs: corrected the mirror-plane convention of the D3h/C3v presets (mirrors
+  normal to x, chi_yyy nonzero).
+- Tests: `tests/test_v40_efish_ensemble.py` (11 tests).
+
+## v3.6 (branch `release/v3.6`)
 
 - **Fixed: incomplete sum-over-states expression for beta.** All SOS paths
   (`chi2_model._try_load_sos_beta`, `tensor.beta_sos_casida`,

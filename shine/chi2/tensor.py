@@ -779,7 +779,24 @@ def chi2_effective(
 
     chi2_m = chi2_mol_tensor(row, omega_eV, gamma_eV,
                              psi_deg, psi_average, n_psi)
-    if include_efish:
+    # v4.0: the EFISH model is carried by the row (column ``efish_model``) so
+    # that plots which recompute tensors use the same setting as the run.
+    model = _safe(row, 'efish_model', None)
+    if isinstance(model, str) and model:
+        if model == "legacy_dipole":
+            chi2_e = chi2_efish_tensor(row, chi3_ml, eps_para, eps_perp,
+                                       psi_deg, psi_average, n_psi)
+        elif model == "charge_transfer":
+            E_z = float(_safe(row, 'efish_E_z', float('nan')))
+            K = float(_safe(row, 'chi3_degeneracy', 3.0))
+            if not math.isfinite(E_z):
+                raise ValueError("efish_model=charge_transfer but efish_E_z is missing")
+            chi2_e = K * np.asarray(chi3_ml)[..., 2] * E_z
+        elif model == "none":
+            chi2_e = np.zeros((3, 3, 3), dtype=float)
+        else:
+            raise ValueError(f"Unknown efish_model {model!r}")
+    elif include_efish:
         chi2_e = chi2_efish_tensor(row, chi3_ml,
                                    eps_para, eps_perp,
                                    psi_deg, psi_average, n_psi)

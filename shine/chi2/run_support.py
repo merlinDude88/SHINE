@@ -136,8 +136,23 @@ def resolve_coverage(df: pd.DataFrame, chi2_cfg: dict, units_mode: str, log=prin
 # Unit mode
 # ---------------------------------------------------------------------------
 
-def resolve_units_mode(requested, substrate_units: str, include_efish: bool,
-                       ct_enabled: bool, log=print) -> str:
+def resolve_efish_model(chi2_cfg: dict) -> str:
+    """efish.model > explicit include_efish > default 'none' (v4.0)."""
+    from .efish import normalise_model
+    ef = chi2_cfg.get("efish")
+    if isinstance(ef, dict) and ef.get("model") is not None:
+        return normalise_model(ef["model"])
+    if isinstance(ef, (str, bool)):
+        return normalise_model(ef)
+    if "include_efish" in chi2_cfg and chi2_cfg["include_efish"] is not None:
+        v = chi2_cfg["include_efish"]
+        on = v if isinstance(v, bool) else str(v).strip().lower() in {"1", "true", "yes", "on"}
+        return "legacy_dipole" if on else "none"
+    return "none"
+
+
+def resolve_units_mode(requested, substrate_units: str, include_efish,
+                       ct_enabled: bool, log=print, substrate_chi3_units: str = "normalised") -> str:
     req = str(requested or "auto").strip().lower()
     if req == "auto":
         mode = "si_sheet" if substrate_units == "m2/V" else "model_legacy"
@@ -155,15 +170,24 @@ def resolve_units_mode(requested, substrate_units: str, include_efish: bool,
                 f"units=si_sheet needs an absolute substrate tensor in m^2/V; got {substrate_units}. "
                 "Set substrate.sheet_scale_m2_per_V (presets) or substrate.cell_height_ang "
                 "(Wannier90 pm/V tables), or use units: model_legacy.")
-        if include_efish:
+        model = include_efish if isinstance(include_efish, str) else (
+            "legacy_dipole" if include_efish else "none")
+        if model == "legacy_dipole":
             raise ValueError(
                 "The legacy EFISH term (F = N_s mu / eps) is defined only in model units. "
-                "Set include_efish: false for units=si_sheet (EFISH v2 follows in v4.0).")
+                "Use efish.model: charge_transfer or none for units=si_sheet.")
+        if model == "charge_transfer" and substrate_chi3_units != "m3/V2":
+            raise ValueError(
+                "efish.model=charge_transfer needs an absolute substrate chi3 (sheet, m^3/V^2): "
+                "set substrate.chi3_sheet_scale_m3_per_V2.")
         if ct_enabled:
             raise ValueError("chi2_int (CT term) is defined only in model units; disable it for si_sheet.")
-    elif substrate_units == "m2/V":
-        warnings.warn("units=model_legacy with an absolute (m^2/V) substrate: molecule and "
-                      "substrate are in different units.")
+    else:
+        if include_efish == "charge_transfer":
+            raise ValueError("efish.model=charge_transfer is defined in SI units only; use units: si_sheet.")
+        if substrate_units == "m2/V":
+            warnings.warn("units=model_legacy with an absolute (m^2/V) substrate: molecule and "
+                          "substrate are in different units.")
     log(f"  Units: {mode} (substrate chi2 in {substrate_units})")
     return mode
 

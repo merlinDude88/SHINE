@@ -93,8 +93,9 @@ class MonolayerChi2:
         yyy = –yxx = –xxy = –xyx  (intrinsic to C3v in-plane)
         zzz, zxx, xxz  (out-of-plane, usually smaller)
 
-    For the in-plane SHG pattern the dominant element is χ_yyy (in the
-    standard orientation where the mirror plane is the xz plane).
+    For the in-plane SHG pattern the dominant element is χ_yyy.  In the
+    standard orientation (orientation_deg = 0) the vertical mirror planes are
+    normal to x (the yz plane and its C3 images): x -> -x leaves χ invariant.
 
     Parameters
     ----------
@@ -1214,6 +1215,19 @@ def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, 
     scale = sub_cfg.get("sheet_scale_m2_per_V")
     if scale is not None:
         apply_sheet_scale(sub, float(scale))
+    for L in substrate_layers(sub):
+        if not hasattr(L, "chi3_units"):
+            L.chi3_units = "normalised"
+    s3 = sub_cfg.get("chi3_sheet_scale_m3_per_V2")
+    if s3 is not None:
+        s3 = float(s3)
+        if not (math.isfinite(s3) and s3 > 0):
+            raise ValueError("chi3_sheet_scale_m3_per_V2 must be a positive number")
+        for L in substrate_layers(sub):
+            if L.chi3_units != "normalised":
+                raise ValueError(f"chi3 already in {L.chi3_units}; cannot apply chi3_sheet_scale")
+            L._chi3 = L._chi3 * s3
+            L.chi3_units = "m3/V2"
     # Sensitivity factors on the *resolved* tensors (presets, overrides and
     # external data alike); used by `shine analysis substrate-sensitivity`.
     f2 = float(sub_cfg.get("tensor_scale_chi2", 1.0))
@@ -1223,6 +1237,10 @@ def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, 
             L._chi2 = L._chi2 * f2
             L._chi3 = L._chi3 * f3
     sub.chi2_units = substrate_chi2_units(sub)
+    u3 = {str(getattr(L, "chi3_units", "normalised")) for L in substrate_layers(sub)}
+    if len(u3) > 1:
+        raise ValueError(f"Substrate layers carry mixed chi3 units {sorted(u3)}")
+    sub.chi3_units = u3.pop()
     return sub
 
 

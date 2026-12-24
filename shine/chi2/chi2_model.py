@@ -59,7 +59,7 @@ _DEFAULTS = {
     "log_violin":      False,
     "dpi":             150,
     "use_sos":         True,    # try full SOS if Casida data available
-    "include_efish":   True,    # include chi2_EFISH from molecular dipole + substrate chi3
+    "include_efish":   None,    # legacy switch; v4.0: use chi2.efish.model (default none)
     "sos_expression":  "full",  # Orr-Ward assembly: "full" (all permutations) | "legacy_single_term"
     "sos_tdm_source":  "amplitudes",  # mu_g->n from Casida amplitudes (sign-consistent) | "printed" (legacy)
     "beta_source":     "auto",  # auto | external | sos | two_level
@@ -166,7 +166,14 @@ chi2:
   gamma_eV: 0.05               # molecular linewidth (eV)
   gamma_CT_eV: 0.10            # CT state linewidth (eV)
   use_sos: true                # use full SOS beta if Casida data available
-  include_efish: true          # include EFISH from permanent dipole + substrate chi3
+  efish:                       # v4.0; legacy include_efish: true = model legacy_dipole
+    model: none                # none | charge_transfer | legacy_dipole (model units only)
+    # delta_q: 0.05            # e per molecule (scalar or {mol_id: value}); molecule positive
+    # countercharge: uniform   # uniform | bottom | top
+    # degeneracy: 3            # K in chi2 = K chi3 . E (Boyd convention)
+  # ensemble:                  # v4.0: domain / azimuth / tilt-roll averages -> chi2_ensemble_summary.csv
+  #   - {mode: domains, coherent: true}
+  #   - {mode: random_azimuth, coherent: true, tilt_sigma_deg: 10}
   sos_expression: full         # Orr-Ward SOS: full (all permutations, Taylor convention) | legacy_single_term (pre-v3.6, published paper)
   f_thresh: 0.001              # min oscillator strength for SOS states
   sos_max_states: null         # optional cap on SOS states (top by oscillator strength)
@@ -365,9 +372,11 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     else:
         _log(verbosity, f"  {sub_type}  point_group={substrate.point_group}")
     sub_units = str(getattr(substrate, "chi2_units", "normalised"))
+    efish_model = RS.resolve_efish_model(chi2_cfg)
     units_mode = RS.resolve_units_mode(
-        p["units"], sub_units, bool(p["include_efish"]), ct_enabled,
-        log=lambda m: _log(verbosity, m, level=1))
+        p["units"], sub_units, efish_model, ct_enabled,
+        log=lambda m: _log(verbosity, m, level=1),
+        substrate_chi3_units=str(getattr(substrate, "chi3_units", "normalised")))
     df, cov_info = RS.resolve_coverage(df, chi2_cfg, units_mode,
                                        log=lambda m: _log(verbosity, m, level=1))
     df["mol_scale"] = RS.mol_scale_for(units_mode)
@@ -375,6 +384,22 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     if beta_phase not in {"complex", "real_legacy"}:
         raise ValueError(f"chi2.beta_phase must be complex or real_legacy; got {beta_phase!r}")
     df["beta_real_only"] = (beta_phase == "real_legacy")
+    # EFISH model per row (v4.0)
+    efish_cfg = chi2_cfg.get("efish") if isinstance(chi2_cfg.get("efish"), dict) else {}
+    df["efish_model"] = efish_model
+    if efish_model == "charge_transfer":
+        from .efish import charge_transfer_field_z, resolve_delta_q, field_magnitude_note
+        dq = resolve_delta_q(efish_cfg, df)
+        cc = str(efish_cfg.get("countercharge", "uniform"))
+        df["delta_q"] = dq
+        df["efish_E_z"] = [charge_transfer_field_z(ns, q, eps_perp, cc)
+                           for ns, q in zip(df["N_s"].to_numpy(float), dq)]
+        df["chi3_degeneracy"] = float(efish_cfg.get("degeneracy", 3.0))
+        _log(verbosity, "  EFISH: charge-transfer field " + ", ".join(
+            f"{m}: {field_magnitude_note(e)}" for m, e in
+            df.groupby("mol_id")["efish_E_z"].first().items()), level=1)
+    else:
+        _log(verbosity, f"  EFISH: {efish_model}", level=1)
     _step("substrate")
 
     # ── 3. Molecular beta: external | SOS | two-level ──────────────────
@@ -443,7 +468,7 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         gamma_CT_eV = float(p["gamma_CT_eV"]),
         eps_para    = eps_para,
         eps_perp    = eps_perp,
-        include_efish = bool(p["include_efish"]),
+        include_efish = (efish_model == "legacy_dipole"),
         n_jobs      = int(p["jobs"]),
         progress    = inner_progress,
         progress_desc = "chi2 tensors",
@@ -482,6 +507,8 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         "normalise_polar": normalise_polar,
         "beta_source": beta_source,
         "beta_meta": beta_metas,
+        "efish": {"model": efish_model, **(efish_cfg or {})},
+        "ensemble": chi2_cfg.get("ensemble"),
         "chi2_int": int_cfg,
         "synthetic_tilt": synthetic_cfg_for_plots,
     }
@@ -501,6 +528,11 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     tpath, spath = RS.save_run(outdir, df_eff, settings)
     _log(verbosity, f"  Summary CSV -> {summary_path}  (run_id {run_id})", level=1)
     _log(verbosity, f"  Tensors -> {tpath}; settings -> {spath}", level=2)
+    ens_path = None
+    if chi2_cfg.get("ensemble"):
+        ens_path = _write_ensemble(df_eff, substrate, chi2_cfg["ensemble"], p,
+                                   eps_para, eps_perp, efish_model, outdir)
+        _log(verbosity, f"  Ensemble summary -> {ens_path}", level=1)
     _step("summary")
 
     # ── 6. Plots ────────────────────────────────────────────────────────
@@ -541,7 +573,64 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         database_path = db_path,
         run_id        = run_id,
         settings      = settings,
+        ensemble_csv  = ens_path,
     )
+
+
+def _write_ensemble(df_eff, substrate, ens_cfg, p, eps_para, eps_perp, efish_model, outdir) -> Path:
+    """Ensemble-averaged sample-rotation patterns per row (v4.0).
+
+    ``chi2.ensemble`` is one spec or a list of specs with keys mode
+    (single|domains|random_azimuth), coherent, tilt_sigma_deg, roll_sigma_deg,
+    n_quad, n_azimuth, mirror_normal_deg, channels, n_phi.  Writes
+    chi2_ensemble_summary.csv (max/min/mean and contrast per channel) and
+    chi2_ensemble_patterns.npz.  Bilayer/multilayer substrates use their
+    default twist.
+    """
+    from .ensemble import ensemble_members, azimuthal_patterns
+    specs = ens_cfg if isinstance(ens_cfg, list) else [ens_cfg]
+    kw = dict(omega_eV=float(p["omega_eV"]), gamma_eV=float(p["gamma_eV"]),
+              gamma_CT_eV=float(p["gamma_CT_eV"]), eps_para=eps_para, eps_perp=eps_perp,
+              include_efish=(efish_model == "legacy_dipole"))
+    rows, patterns = [], {}
+    for si, spec in enumerate(specs):
+        spec = dict(spec or {})
+        mode = str(spec.get("mode", "domains"))
+        coherent = _coerce_bool(spec.get("coherent", True), True)
+        chans = [str(c).lower() for c in spec.get("channels", ["pp", "ss"])]
+        n_phi = int(spec.get("n_phi", 360))
+        label = str(spec.get("label", f"{mode}_{'coh' if coherent else 'incoh'}_{si}"))
+        seen = set()
+        for i, row in df_eff.iterrows():
+            key = (row.get("mol_id"), row.get("theta"), row.get("phi"), row.get("psi"))
+            if key in seen:            # twist copies of the same configuration
+                continue
+            seen.add(key)
+            rd = {k: v for k, v in row.items() if k not in {"chi2_eff"}}
+            members = ensemble_members(
+                rd, substrate, kw, mode=mode, coherent=coherent,
+                tilt_sigma_deg=float(spec.get("tilt_sigma_deg", 0.0)),
+                roll_sigma_deg=float(spec.get("roll_sigma_deg", 0.0)),
+                n_quad=int(spec.get("n_quad", 7)), n_azimuth=int(spec.get("n_azimuth", 72)),
+                mirror_normal_deg=spec.get("mirror_normal_deg"))
+            phis, pats = azimuthal_patterns(members, chans, n_phi)
+            for ch, I in pats.items():
+                patterns[f"{label}|{row.get('mol_id')}|{float(row.get('theta', 0.0)):g}|{ch}"] = I
+                imax, imin = float(I.max()), float(I.min())
+                rows.append(dict(label=label, mode=mode, coherent=coherent,
+                                 tilt_sigma_deg=float(spec.get("tilt_sigma_deg", 0.0)),
+                                 roll_sigma_deg=float(spec.get("roll_sigma_deg", 0.0)),
+                                 mol_id=row.get("mol_id"), theta=row.get("theta"),
+                                 phi=row.get("phi"), channel=ch, I_max=imax, I_min=imin,
+                                 I_mean=float(I.mean()), phi_at_max=float(phis[int(I.argmax())]),
+                                 contrast=(imax - imin) / (imax + imin) if imax + imin > 0 else 0.0,
+                                 run_id=row.get("run_id")))
+    out = Path(outdir) / "chi2_ensemble_summary.csv"
+    pd.DataFrame(rows).to_csv(out, index=False)
+    np.savez_compressed(Path(outdir) / "chi2_ensemble_patterns.npz",
+                        phi_deg=np.linspace(0.0, 360.0, 360, endpoint=False),
+                        **{k.replace("/", "_"): v for k, v in patterns.items()})
+    return out
 
 
 def _shine_version() -> str:
