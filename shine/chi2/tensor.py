@@ -458,9 +458,13 @@ def _coerce_beta_mol_sos(value) -> Optional[np.ndarray]:
         arr = arr.reshape((3, 3, 3))
     except ValueError:
         return None
-    if not np.all(np.isfinite(arr.real)):
+    if not (np.all(np.isfinite(arr.real)) and np.all(np.isfinite(np.imag(arr)))):
         return None
-    return arr.real.astype(float, copy=False)
+    # v3.6 (C4): keep the molecular phase.  A finite-frequency beta is complex;
+    # dropping Im[beta] changes interference with a complex substrate tensor.
+    if np.iscomplexobj(arr) and np.any(np.imag(arr) != 0.0):
+        return arr.astype(complex, copy=False)
+    return np.real(arr).astype(float, copy=False)
 
 
 # ---------------------------------------------------------------------------
@@ -524,17 +528,23 @@ def chi2_mol_tensor(
     theta = float(_safe(row, 'theta', 0.0))
     phi   = float(_safe(row, 'phi',   0.0))
     N_s   = float(_safe(row, 'N_s',   1.0))
+    # v3.6: overall unit factor (1 in model_legacy; m^2/V per (Ang^-2 x model
+    # beta unit) in si_sheet mode, see shine.units.model_to_sheet_scale).
+    scale = N_s * float(_safe(row, 'mol_scale', 1.0))
+    real_only = bool(_safe(row, 'beta_real_only', False))
 
     beta_sos = _coerce_beta_mol_sos(_safe(row, 'beta_mol_sos', None))
     if beta_sos is not None:
+        if real_only:
+            beta_sos = np.real(beta_sos)
         if psi_average:
-            chi_sum = np.zeros((3, 3, 3), dtype=float)
+            chi_sum = np.zeros((3, 3, 3), dtype=beta_sos.dtype)
             for psi in np.linspace(0.0, 360.0, n_psi, endpoint=False):
                 R = _euler_rotation(theta, phi, psi)
-                chi_sum += rotate_chi2(beta_sos, R)
-            return N_s * chi_sum / max(1, int(n_psi))
+                chi_sum = chi_sum + rotate_chi2(beta_sos, R)
+            return scale * chi_sum / max(1, int(n_psi))
         R = _euler_rotation(theta, phi, psi_deg)
-        return N_s * rotate_chi2(beta_sos, R)
+        return scale * rotate_chi2(beta_sos, R)
 
     E_eg    = _safe(row, 'E_eg',       float('nan'))
     mu_ge   = _safe(row, 'mu_ge',      float('nan'))
@@ -552,17 +562,18 @@ def chi2_mol_tensor(
     # Build β in molecular frame using outer-product construction
     beta_mol = _build_beta_mol(beta_sc, n_ge)
 
+    beta_use = np.real(beta_mol) if real_only else np.asarray(beta_mol)
     if psi_average:
         # Numerical average over ψ ∈ [0°, 360°)
-        chi_sum = np.zeros((3, 3, 3), dtype=float)
+        chi_sum = np.zeros((3, 3, 3), dtype=beta_use.dtype)
         psi_vals = np.linspace(0.0, 360.0, n_psi, endpoint=False)
         for psi in psi_vals:
             R = _euler_rotation(theta, phi, psi)
-            chi_sum += rotate_chi2(beta_mol.real, R)
-        chi_mol = N_s * chi_sum / n_psi
+            chi_sum = chi_sum + rotate_chi2(beta_use, R)
+        chi_mol = scale * chi_sum / n_psi
     else:
         R = _euler_rotation(theta, phi, psi_deg)
-        chi_mol = N_s * rotate_chi2(beta_mol.real, R)
+        chi_mol = scale * rotate_chi2(beta_use, R)
 
     return chi_mol
 

@@ -137,9 +137,18 @@ def _safe_get_cmap(cmap_name: str, fallback: str = "viridis"):
             N=256,
         )
     try:
-        return cm.get_cmap(cmap_name)
+        return _mpl_cmap(cmap_name)
     except Exception:
-        return cm.get_cmap(fallback)
+        return _mpl_cmap(fallback)
+
+
+def _mpl_cmap(name):
+    """matplotlib.cm.get_cmap was removed in matplotlib 3.9."""
+    try:
+        import matplotlib
+        return matplotlib.colormaps[name] if isinstance(name, str) else name
+    except (AttributeError, ImportError):
+        return cm.get_cmap(name)
 
 
 def _fmt_outer_radius(val: float) -> str:
@@ -624,7 +633,7 @@ def _plot_substrate_tensor_channel_grids(
     if not chans:
         chans = list(_ALL_POLAR_CHANNELS)
 
-    layer_cmap = cm.get_cmap("tab10")
+    layer_cmap = _mpl_cmap("tab10")
 
     # ---- chi2 substrate-only ----
     layers2, total2 = _substrate_layer_chi2_for_twist(substrate, twist_deg)
@@ -3101,7 +3110,7 @@ def _plot_dipole_scan_across_systems(
     mol_ids = sorted(rows["mol_id"].astype(str).unique())
     if not mol_ids:
         return saved
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = _mpl_cmap(cmap)
 
     for theta_target in [float(t) for t in theta_targets_deg]:
         aligned_rows: list[tuple[float, np.ndarray, Optional[float]]] = []
@@ -3396,7 +3405,7 @@ def _plot_max_shg_scatter(
         return saved
 
     dfp = pd.DataFrame(recs, columns=["mol_id", "theta_plot", "mu_abs", "Imax"])
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = _mpl_cmap(cmap)
     th_all = pd.to_numeric(dfp["theta_plot"], errors="coerce").to_numpy(float)
     th_fin = th_all[np.isfinite(th_all)]
     if th_fin.size > 0:
@@ -3538,7 +3547,7 @@ def plot_polar(
         chi2_tensors = [chi2_tensors]
     n_tensors = len(chi2_tensors)
 
-    colors = [cm.get_cmap(cmap)(i / max(n_tensors, 1)) for i in range(n_tensors)]
+    colors = [_mpl_cmap(cmap)(i / max(n_tensors, 1)) for i in range(n_tensors)]
     lbs    = labels or [f"mol {i+1}" for i in range(n_tensors)]
 
     n_ch   = len(channels)
@@ -3619,7 +3628,7 @@ def plot_polar_tilt_scan(
     fig, ax = plt.subplots(figsize=(4.5, 4.5), subplot_kw={"projection": "polar"})
     ep, es = _ep_es(channel)
 
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = _mpl_cmap(cmap)
     thetas_internal = df_tensors["theta"].to_numpy(dtype=float)
     thetas = np.array([_theta_plot_from_internal(t) for t in thetas_internal], dtype=float)
     t_min, t_max = thetas.min(), thetas.max()
@@ -3692,7 +3701,7 @@ def plot_violins(
         group_col = None
 
     n_groups = len(groups)
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = _mpl_cmap(cmap)
     colors   = [cmap_obj(i / max(n_groups, 1)) for i in range(n_groups)]
 
     fig, ax = plt.subplots(figsize=(max(5, 1.4*n_groups), 4))
@@ -3808,7 +3817,7 @@ def plot_twist_scan(
         all_mols = [m for m in mol_ids if m in all_mols]
     n_mols = len(all_mols)
 
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = _mpl_cmap(cmap)
     colors   = [cmap_obj(i / max(n_mols, 1)) for i in range(n_mols)]
 
     fig, ax = plt.subplots(figsize=(6.5, 4))
@@ -3930,7 +3939,7 @@ def plot_enhancement(
 
     groups = df_eff[group_col].unique() if (group_col and group_col in df_eff.columns) else ["all"]
     n_g    = len(groups)
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = _mpl_cmap(cmap)
     colors   = {g: cmap_obj(i / max(n_g, 1)) for i, g in enumerate(groups)}
 
     for g in groups:

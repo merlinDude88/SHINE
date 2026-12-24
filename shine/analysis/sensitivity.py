@@ -52,6 +52,19 @@ def scale_substrate_components(substrate_cfg: dict, factor: float) -> dict:
     return visit(scaled)
 
 
+def scale_substrate_tensors(substrate_cfg: dict, factor: float) -> dict:
+    """Return a copy that scales the *resolved* substrate chi2 and chi3 tensors.
+
+    v3.6 (C9): unlike :func:`scale_substrate_components`, this also scales
+    preset components that are not written in the YAML and external
+    (Wannier90) tensors, via ``tensor_scale_chi2``/``tensor_scale_chi3``.
+    """
+    scaled = copy.deepcopy(substrate_cfg or {})
+    for key in ("tensor_scale_chi2", "tensor_scale_chi3"):
+        scaled[key] = float(scaled.get(key, 1.0)) * float(factor)
+    return scaled
+
+
 def _tilt_from_row(row: pd.Series) -> float:
     for col in ("tilt_angle_deg", "tilt_deg", "synthetic_tilt_deg"):
         if col in row and pd.notna(row[col]):
@@ -79,7 +92,7 @@ def _config_for_factor(base_cfg: dict, factor: float, outdir: Path, disable_plot
         ):
             c2[key] = False
         c2["twist_channel"] = []
-    c2["substrate"] = scale_substrate_components(c2.get("substrate", {}), factor)
+    c2["substrate"] = scale_substrate_tensors(c2.get("substrate", {}), factor)
     return cfg
 
 

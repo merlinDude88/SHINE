@@ -100,8 +100,11 @@ class SeedDatabase:
             "timestamp":   datetime.now(timezone.utc).isoformat(),
         }
         if beta_mol is not None:
-            arr = np.asarray(beta_mol, dtype=float)
-            record["beta_mol"] = arr.flatten().tolist()   # 27 components
+            full = np.asarray(beta_mol)
+            if np.iscomplexobj(full) and np.any(np.imag(full)):
+                record["beta_mol_imag"] = np.imag(full).flatten().tolist()
+            arr = np.real(full).astype(float)
+            record["beta_mol"] = arr.flatten().tolist()   # 27 components (real part)
             # Also store dominant diagonal components for quick ML features
             record["beta_xxx"] = float(arr[0, 0, 0])
             record["beta_yyy"] = float(arr[1, 1, 1])
@@ -114,6 +117,27 @@ class SeedDatabase:
             record["eta"] = {k: float(v) for k, v in eta_channels.items()}
 
         self._records.append(record)
+
+    @staticmethod
+    def record_key(rec: Dict[str, Any]) -> tuple:
+        cfg = rec.get("config", {}) or {}
+        return (rec.get("molecule"), rec.get("substrate"), rec.get("omega_eV"),
+                rec.get("run_id", ""),
+                json.dumps(_json_safe(cfg), sort_keys=True))
+
+    def upsert(self, *, run_id: str = "", extra: Optional[Dict[str, Any]] = None, **kwargs) -> None:
+        """Add a record, replacing any record with the same key (v3.6, C8).
+
+        Key: (molecule, substrate, omega_eV, run_id, config).
+        """
+        self.add(**kwargs)
+        rec = self._records.pop()
+        rec["run_id"] = str(run_id)
+        if extra:
+            rec.update(_json_safe(extra))
+        key = self.record_key(rec)
+        self._records = [r for r in self._records if self.record_key(r) != key]
+        self._records.append(rec)
 
     def save(self) -> Path:
         """Write all records to the ndjson file (overwrites)."""
@@ -142,6 +166,7 @@ class SeedDatabase:
                 "substrate": rec.get("substrate", ""),
                 "omega_eV":  rec.get("omega_eV", 0.0),
                 "timestamp": rec.get("timestamp", ""),
+                "run_id":    rec.get("run_id", ""),
             }
             flat.update(rec.get("config", {}))
             flat.update(rec.get("descriptors", {}))

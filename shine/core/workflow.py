@@ -503,10 +503,9 @@ def run_octopus_plot(cfg):
 def run_chi2(cfg, replot_only: bool = False):
     """Run the chi2 SHG pipeline from a loaded YAML config.
 
-    If *replot_only* is True, load the existing chi2_summary.csv and
-    re-compute chi2_eff from the saved descriptor columns before plotting.
-    The tensors are never stored in the CSV (numpy arrays are not
-    serialisable), so re-computation is always required for replot.
+    If *replot_only* is True, plot from the tensors and effective settings
+    saved by the last run (chi2_tensors.npz, chi2_run_settings.json); nothing
+    is recomputed (v3.6).
     """
     from pathlib import Path as _P
     import pandas as _pd
@@ -523,40 +522,11 @@ def run_chi2(cfg, replot_only: bool = False):
     outver = min(3, max(1, outver))
 
     if replot_only:
-        outdir = _P(c2.get("outdir", "chi2_results"))
-        summary = outdir / "chi2_summary.csv"
-        if not summary.exists():
-            raise FileNotFoundError(
-                f"chi2_summary.csv not found at {summary}. "
-                "Run 'python main.py chi2 run cfg.yml' first.")
-        df = _pd.read_csv(summary)
-        substrate = substrate_from_config(cfg)
-        diel = c2.get("dielectric", {})
-        eps_para = float(c2.get("eps_para", diel.get("eps_para", 1.0)))
-        eps_perp = float(c2.get("eps_perp", diel.get("eps_perp", 1.0)))
-        # Re-compute chi2_eff from the saved descriptor columns
-        df_eff = compute_all(
-            df, substrate,
-            omega_eV    = float(c2.get("omega_eV",    0.0)),
-            gamma_eV    = float(c2.get("gamma_eV",    0.05)),
-            gamma_CT_eV = float(c2.get("gamma_CT_eV", 0.10)),
-            eps_para    = eps_para,
-            eps_perp    = eps_perp,
-            n_jobs      = int(c2.get("jobs", 1)),
-            progress    = bool(c2.get("progress", True)),
-        )
-        for col in ["I_pp", "I_ps", "I_sp", "I_ss"]:
-            df_eff[col] = df_eff["chi2_eff"].apply(
-                lambda c: compute_channels(c).get(col[2:], 0.0)
-                if isinstance(c, _np.ndarray) else float("nan"))
-        saved = plot_all(df_eff, substrate,
-                         outdir=outdir / "plots",
-                         channels=tuple(c2.get("channels", ["pp", "ss"])))
-        if outver >= 3:
-            for name, path in saved.items():
-                print(f"  {name:20s} → {path}")
-        else:
-            print(f"  Plots saved: {len(saved)} files")
+        # v3.6 (C6): replot from the saved tensors and effective settings, so
+        # that 'chi2 plot' reproduces 'chi2 run' (SOS/external beta, EFISH
+        # switch, units) instead of recomputing from the CSV.
+        from ..chi2.chi2_model import replot as _chi2_replot
+        _chi2_replot(cfg, verbose=outver)
         return
 
     _chi2_run(cfg, verbose=outver)

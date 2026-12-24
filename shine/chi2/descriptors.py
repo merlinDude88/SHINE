@@ -264,9 +264,8 @@ def _add_derived(df: pd.DataFrame) -> pd.DataFrame:
                     df[zc].to_numpy(dtype=float)**2)
                 break
 
-    # Default N_s = 1 molecule/Å² if not provided
-    if "N_s" not in df.columns:
-        df["N_s"] = 1.0
+    # v3.6 (C1): N_s is no longer defaulted here; chi2_model resolves it with
+    # the precedence YAML chi2.N_s > descriptor column > (legacy default | error).
 
     # Default S_overlap, E_CT to NaN (user can fill in later)
     if "S_overlap" not in df.columns:

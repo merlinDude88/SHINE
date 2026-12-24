@@ -18,6 +18,72 @@ Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
 - Tests: `tests/test_sos_orr_ward.py` (two-level limit at several frequencies,
   Kleinman symmetry at w=0, equality with the permutation sum, legacy
   reproduction, input validation).
+- **New: external beta import** (`shine/chi2/beta_import.py`, `chi2.beta_source:
+  external`, `chi2.beta_external`). Readers for Gaussian 16 CPKS logs (static
+  and `Beta(-w;w,0)` blocks; `Polar=DCSHG` deliberately refused until its index
+  layout is checked), Octopus Sternheimer `em_resp/freq_*/beta`, finite-field
+  npz (`beta_au`) and generic npz/npy. Per-molecule paths (exact, glob or
+  `{mol_id}` pattern; ambiguous globs are errors), optional frame rotation.
+  **Sign:** Gaussian's printed beta has the opposite overall sign to the density
+  dipole (field-sign convention); the reader multiplies by -1 by default
+  (checked: overlap +0.999 with Octopus finite field for SA-F4 after the flip).
+  Octopus Sternheimer and finite-field betas are used as printed.
+- **New: `shine.units`** (beta in a.u./esu/SI/Ang^5/(e*Ang)^3 eV^-2, coverage
+  units, sheet vs bulk chi2, dipole-layer sheet chi2 = N_s beta / eps0).
+- **New: unit modes** `chi2.units: auto | si_sheet | model_legacy`.
+  `si_sheet` gives absolute sheet susceptibilities (m^2/V) for molecule and
+  substrate; it requires an absolute substrate (`substrate.sheet_scale_m2_per_V`
+  for presets, `substrate.cell_height_ang` for Wannier90 pm/V tables) and refuses
+  the legacy EFISH and CT terms, which are only defined in model units. `auto`
+  picks `si_sheet` when the substrate is absolute and otherwise falls back to
+  `model_legacy` with a warning.
+- **Fixed (C1): N_s precedence.** `chi2.N_s` (or `chi2.coverage: {value, unit}`,
+  scalar or per molecule) now overrides the descriptor column; the descriptor
+  loader no longer injects N_s = 1. Missing coverage is an error in `si_sheet`
+  and the legacy default 1 Ang^-2 (with a warning) in `model_legacy`. The
+  effective N_s per molecule is written to the run settings.
+- **Fixed (C2/C3): beta assignment per molecule.** SOS and external betas are
+  injected only into the rows of their own molecule. A single Casida directory
+  with several molecules is rejected unless `octopus.casida_mol_id` is set;
+  `octopus.casida_dirs` assigns Casida data per molecule. Molecule IDs are
+  canonical (basename without structure-file extension).
+- **Fixed (C4): complex molecular tensors end to end.** `Im[beta]` is no longer
+  dropped (SOS with damping, two-level at finite frequency, external dynamic
+  beta). `chi2.beta_phase: real_legacy` restores the old behaviour.
+- **Fixed: SOS transition dipoles.** Octopus prints Casida transition dipoles
+  with arbitrary signs relative to the eigenvectors; mixing them with mu_bar
+  from the eigenvectors randomised the off-diagonal SOS terms. mu_g->n is now
+  rebuilt from the same amplitudes (`chi2.sos_tdm_source: amplitudes`, default;
+  `printed` = legacy). The run logs the |mu| deviation from the printed values.
+- **Fixed (C5): strict external substrate input.** A missing or unreadable
+  `external_path` is an error; `substrate.allow_fallback: true` restores the
+  preset fallback.
+- **Fixed (C6): `chi2 plot` reproduces `chi2 run`.** `run` writes
+  `chi2_tensors.npz` (chi2_eff and per-row beta) and `chi2_run_settings.json`
+  (effective settings, units, coverage, beta provenance, run ID); `replot`
+  plots from them with the same options and refuses physics settings that
+  differ from the saved run. Previously the replot recomputed from the CSV with
+  the two-level beta and EFISH on.
+- **Fixed (C7/C8): run IDs and idempotent database writes.** Each run gets a
+  run ID (hash of the effective settings and betas). Database records are keyed
+  by (molecule, substrate, omega, run ID, configuration incl. psi and twist);
+  re-running replaces records instead of duplicating them. Each record stores
+  its own molecule's beta (imaginary part kept separately).
+- **Fixed (C9): substrate sensitivity scales the resolved tensors**
+  (`substrate.tensor_scale_chi2/chi3`), including preset components that are
+  not written in the YAML and external tensors.
+- **New: Wannier90 sheet conversion.** `substrate.cell_height_ang` (L_z)
+  converts postw90 SHG tables (pm/V for the slab cell) to sheet units,
+  chi2_sheet = chi2 x L_z.
+- Fixed: plotting with matplotlib >= 3.9 (`matplotlib.cm.get_cmap` removed).
+- Tests: `tests/test_v36_units_import.py` (19 tests) including a frozen
+  benchmark: with `units: model_legacy`, `beta_phase: real_legacy`,
+  `sos_expression: legacy_single_term`, `sos_tdm_source: printed`, v3.6
+  reproduces SHINE v3.5 to 1e-12 on SA-F6 Casida data (C3v and D3h, 19 tilts,
+  EFISH on), both at tensor level and through `chi2_model.run`.
+- Reproducing published numbers: set `units: model_legacy`, `N_s: 1.0`,
+  `beta_phase: real_legacy`, `sos_expression: legacy_single_term`,
+  `sos_tdm_source: printed`.
 
 ## Unreleased
 

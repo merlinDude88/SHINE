@@ -771,6 +771,7 @@ class ExternalSubstrateData:
         chi3_scale: float = 1.0,
         chi3_fallback: Optional[dict[str, Any]] = None,
         dft_path: Optional[str] = None,
+        cell_height_ang: Optional[float] = None,
     ):
         resolved_path = external_path if external_path is not None else dft_path
         if resolved_path is None:
@@ -806,6 +807,20 @@ class ExternalSubstrateData:
             self.material = str(_first_present(meta, ("material", "name"), self.material))
         self.loaded_components = list(payload.get("chi2_loaded_components", []))
         self._chi2, self._chi3 = self._compute_tensors(payload, meta)
+        self.chi2_units = str(payload.get("chi2_units", "pm/V"))
+        # v3.6: Wannier90/postw90 SHG of a slab supercell is a bulk-like value
+        # (pm/V) for the cell height L_z; the sheet susceptibility is value x L_z.
+        L = cell_height_ang if cell_height_ang is not None else _first_present(
+            meta, ("cell_height_ang", "L_z_ang", "thickness_ang"), None)
+        self.cell_height_ang = None if L is None else float(L)
+        if self.cell_height_ang is not None:
+            if self.chi2_units.replace(" ", "").lower() not in {"pm/v"}:
+                raise ValueError(
+                    f"cell_height_ang given but the external chi2 is in {self.chi2_units!r}; "
+                    "only pm/V tables can be converted to sheet units.")
+            from ..units import bulk_to_sheet
+            self._chi2 = bulk_to_sheet(self._chi2, self.cell_height_ang)
+            self.chi2_units = "m2/V"
 
         if self.orientation_deg != 0.0:
             R = _Rz(math.radians(self.orientation_deg))
@@ -1147,7 +1162,71 @@ class ExternalSubstrateData:
 SubstrateFromDFT = ExternalSubstrateData
 
 
+def substrate_layers(sub) -> list:
+    """Distinct leaf layer objects of a substrate (monolayer/external: itself)."""
+    if isinstance(sub, BilayerChi2):
+        cand = [sub.layer1, sub.layer2]
+    elif isinstance(sub, MultilayerChi2):
+        cand = list(sub.layers)
+    else:
+        cand = [sub]
+    out, seen = [], set()
+    for L in cand:
+        if id(L) not in seen:
+            seen.add(id(L))
+            out.append(L)
+    return out
+
+
+def substrate_chi2_units(sub) -> str:
+    """'m2/V' (absolute sheet), 'pm/V' (bulk-like) or 'normalised' (preset)."""
+    units = {str(getattr(L, "chi2_units", "normalised")) for L in substrate_layers(sub)}
+    if len(units) > 1:
+        raise ValueError(f"Substrate layers carry mixed chi2 units {sorted(units)}")
+    return units.pop()
+
+
+def apply_sheet_scale(sub, factor_m2_per_V: float) -> None:
+    """Scale normalised preset tensors (chi_yyy = 1) to absolute sheet units."""
+    f = float(factor_m2_per_V)
+    if not (math.isfinite(f) and f > 0):
+        raise ValueError("sheet_scale_m2_per_V must be a positive number")
+    for L in substrate_layers(sub):
+        if str(getattr(L, "chi2_units", "normalised")) != "normalised":
+            raise ValueError("sheet_scale_m2_per_V applies only to normalised preset layers; "
+                             f"this layer is already in {L.chi2_units}")
+        L._chi2 = L._chi2 * f
+        L.chi2_units = "m2/V"
+
+
 def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, ExternalSubstrateData]:
+    """Build the substrate (see :func:`_from_config_raw`) and resolve its units.
+
+    v3.6: ``chi2.substrate.sheet_scale_m2_per_V`` turns a normalised preset
+    (chi_yyy = 1) into an absolute sheet tensor; ``cell_height_ang`` converts
+    Wannier90 pm/V tables to sheet units (m^2/V).
+    """
+    sub = _from_config_raw(cfg)
+    sub_cfg = cfg.get("chi2", {}).get("substrate", {}) or {}
+    for L in substrate_layers(sub):
+        if not hasattr(L, "chi2_units"):
+            L.chi2_units = "normalised"
+    scale = sub_cfg.get("sheet_scale_m2_per_V")
+    if scale is not None:
+        apply_sheet_scale(sub, float(scale))
+    # Sensitivity factors on the *resolved* tensors (presets, overrides and
+    # external data alike); used by `shine analysis substrate-sensitivity`.
+    f2 = float(sub_cfg.get("tensor_scale_chi2", 1.0))
+    f3 = float(sub_cfg.get("tensor_scale_chi3", 1.0))
+    if f2 != 1.0 or f3 != 1.0:
+        for L in substrate_layers(sub):
+            L._chi2 = L._chi2 * f2
+            L._chi3 = L._chi3 * f3
+    sub.chi2_units = substrate_chi2_units(sub)
+    return sub
+
+
+def _from_config_raw(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, ExternalSubstrateData]:
     """Build the substrate object from the *chi2* section of the YAML config.
 
     Expected YAML structure::
@@ -1217,11 +1296,15 @@ def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, 
             or "auto"
         )
         fallback_name = str(sub_cfg.get("fallback_material", mat))
+        # v3.6 (C5): an unusable external substrate is an error unless the user
+        # explicitly opts in to the preset fallback.
+        allow_fallback = bool(sub_cfg.get("allow_fallback", False))
         if not data_path:
-            warnings.warn(
-                f"chi2.substrate.type={stype} but no external_path/data_path/dft_path provided. "
-                f"Falling back to preset substrate '{fallback_name}'."
-            )
+            msg = (f"chi2.substrate.type={stype} but no external_path/data_path/dft_path provided.")
+            if not allow_fallback:
+                raise ValueError(msg + " Set substrate.allow_fallback: true to use the preset "
+                                 f"'{fallback_name}' instead.")
+            warnings.warn(msg + f" Falling back to preset substrate '{fallback_name}'.")
             return get_substrate(fallback_name, orientation_deg=ori, **overrides)
 
         try:
@@ -1240,8 +1323,14 @@ def from_config(cfg: dict) -> Union[MonolayerChi2, BilayerChi2, MultilayerChi2, 
                 chi2_scale=float(sub_cfg.get("chi2_scale", 1.0)),
                 chi3_scale=float(sub_cfg.get("chi3_scale", 1.0)),
                 chi3_fallback=sub_cfg,
+                cell_height_ang=_first_present(
+                    sub_cfg, ("cell_height_ang", "L_z_ang", "thickness_ang"), None),
             )
         except Exception as exc:
+            if not allow_fallback:
+                raise ValueError(
+                    f"Could not build external substrate data from {data_path!r}: {exc}"
+                ) from exc
             warnings.warn(
                 f"Could not build external substrate data ({exc}). "
                 f"Falling back to preset substrate '{fallback_name}'."

@@ -61,6 +61,10 @@ _DEFAULTS = {
     "use_sos":         True,    # try full SOS if Casida data available
     "include_efish":   True,    # include chi2_EFISH from molecular dipole + substrate chi3
     "sos_expression":  "full",  # Orr-Ward assembly: "full" (all permutations) | "legacy_single_term"
+    "sos_tdm_source":  "amplitudes",  # mu_g->n from Casida amplitudes (sign-consistent) | "printed" (legacy)
+    "beta_source":     "auto",  # auto | external | sos | two_level
+    "beta_phase":      "complex",  # complex | real_legacy (drop Im beta, SHINE <= 3.5)
+    "units":           "auto",  # auto | si_sheet | model_legacy
     "f_thresh":        0.001,   # min oscillator strength for SOS states
     "sos_max_states":  None,    # optional cap on number of SOS states (top by oscillator strength)
     "jobs":            1,       # parallel workers for chi2 tensor assembly
@@ -138,6 +142,9 @@ chi2:
     # external_data example:
     # external_path: /path/to/SHG_data_MoS2/Monolayer
     # format: wannier90_shg
+    # cell_height_ang: 20.0     # L_z of the postw90 cell -> sheet chi2 in m^2/V (units: si_sheet)
+    # allow_fallback: false     # true: use the preset if the external data cannot be read
+    # sheet_scale_m2_per_V: 1.0e-19  # presets: chi_yyy = 1 -> absolute sheet value (units: si_sheet)
   dielectric:
     eps_para: 16.52             # in-plane dielectric constant (MoS2 LayerPCM)
     eps_perp: 10.08             # out-of-plane dielectric constant
@@ -145,7 +152,16 @@ chi2:
     # layers:
     #   - {eps_para: 16.52, eps_perp: 10.08}
     #   - {eps_para: 13.50, eps_perp:  8.20}
-  N_s: 0.01                    # molecular surface density (Ang^-2)
+  units: auto                  # auto | si_sheet (absolute, m^2/V) | model_legacy (relative, SHINE <= 3.5)
+  N_s: 0.01                    # molecular surface density (Ang^-2); or coverage: {value: 1.0, unit: nm^-2}
+  beta_source: auto            # auto | external | sos | two_level
+  # beta_external:             # direct beta from Gaussian CPKS / Octopus Sternheimer / finite field
+  #   format: gaussian         # gaussian | octopus_sternheimer | finite_field_npz | npz
+  #   frequency: static        # static | N (N-th dynamic block / em_resp freq)
+  #   sign: auto               # auto applies the source convention (Gaussian x -1)
+  #   pattern: g16/{mol_id}__CAMB3LYP__augccpVDZ.log
+  beta_phase: complex          # complex | real_legacy
+  sos_tdm_source: amplitudes   # amplitudes (sign-consistent) | printed (legacy, arbitrary signs)
   omega_eV: 0.0                # probe photon energy (0 = static limit)
   gamma_eV: 0.05               # molecular linewidth (eV)
   gamma_CT_eV: 0.10            # CT state linewidth (eV)
@@ -234,6 +250,7 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     """
     from .descriptors import from_config as desc_from_cfg, describe_descriptors
     from .substrate   import from_config as sub_from_cfg, BilayerChi2, MultilayerChi2
+    from .            import run_support as RS
     from .tensor      import (compute_all, compute_channels,
                                beta_sos_casida, compare_sos_vs_twolevel,
                                rotate_chi2, _euler_rotation)
@@ -277,6 +294,7 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     # ── 1. Descriptors ──────────────────────────────────────────────────
     _log(verbosity, "Loading descriptors ...", level=1)
     df = desc_from_cfg(cfg, tddft_path=p["tddft_csv"])
+    df = RS.ensure_mol_id(df)
     info = describe_descriptors(df, verbose=(verbosity >= 2))
     n_sys = int(df["mol_id"].nunique()) if "mol_id" in df.columns else len(df)
     if verbosity < 2:
@@ -337,27 +355,7 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         else:
             _log(verbosity, f"  chi2_int({ct_source}): using E_CT/S_overlap columns from descriptors")
 
-    # ── 2. Full SOS β (if Casida data available) ─────────────────────
-    beta_sos_result = None
-    sos_vs_tl_result = None
-
-    if p["use_sos"]:
-        beta_sos_result, sos_vs_tl_result = _try_load_sos_beta(
-            cfg, verbosity, float(p["omega_eV"]), float(p["gamma_eV"]),
-            float(p["f_thresh"]), inner_progress,
-            None if p["sos_max_states"] is None else int(p["sos_max_states"]),
-            sos_expression=str(p.get("sos_expression", "full")),
-        )
-        if beta_sos_result is not None:
-            _log(verbosity, f"  Full SOS β loaded: |beta|_Frob = "
-                 f"{np.linalg.norm(beta_sos_result.real):.4f} (e*Ang)^3/eV^2")
-            if sos_vs_tl_result is not None:
-                frac = sos_vs_tl_result.get("beta_diag_frac", float("nan"))
-                _log(verbosity, f"  Two-level / full-SOS ratio = {frac:.3f} "
-                     f"(1.0 = two-level exact)")
-    _step("sos")
-
-    # ── 3. Substrate ────────────────────────────────────────────────────
+    # ── 2. Substrate and unit mode ──────────────────────────────────────
     _log(verbosity, "Building substrate tensor ...", level=1)
     substrate = sub_from_cfg(cfg)
     sub_type = type(substrate).__name__
@@ -366,15 +364,77 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
              f"..{substrate.twist_angles[-1]:.0f} deg")
     else:
         _log(verbosity, f"  {sub_type}  point_group={substrate.point_group}")
+    sub_units = str(getattr(substrate, "chi2_units", "normalised"))
+    units_mode = RS.resolve_units_mode(
+        p["units"], sub_units, bool(p["include_efish"]), ct_enabled,
+        log=lambda m: _log(verbosity, m, level=1))
+    df, cov_info = RS.resolve_coverage(df, chi2_cfg, units_mode,
+                                       log=lambda m: _log(verbosity, m, level=1))
+    df["mol_scale"] = RS.mol_scale_for(units_mode)
+    beta_phase = str(p.get("beta_phase", "complex")).strip().lower()
+    if beta_phase not in {"complex", "real_legacy"}:
+        raise ValueError(f"chi2.beta_phase must be complex or real_legacy; got {beta_phase!r}")
+    df["beta_real_only"] = (beta_phase == "real_legacy")
     _step("substrate")
+
+    # ── 3. Molecular beta: external | SOS | two-level ──────────────────
+    beta_sos_result = None
+    sos_vs_tl_result = None
+    beta_metas: dict = {}
+    mol_ids = sorted(df["mol_id"].astype(str).unique().tolist())
+    beta_source = str(p["beta_source"]).strip().lower()
+    if beta_source == "auto":
+        if chi2_cfg.get("beta_external"):
+            beta_source = "external"
+        elif p["use_sos"]:
+            beta_source = "sos_if_available"
+        else:
+            beta_source = "two_level"
+    df["beta_source"] = "two_level"
+
+    if beta_source == "external":
+        from .beta_import import load_external_betas
+        base_dir = chi2_cfg.get("beta_external", {}).get("base_dir") or cfg.get("_config_dir")
+        betas, beta_metas = load_external_betas(chi2_cfg.get("beta_external", {}), mol_ids, base_dir)
+        df = RS.inject_betas(df, betas, "external")
+        for mid, b in betas.items():
+            _log(verbosity, f"  beta[{mid}] external ({beta_metas[mid]['source']}): "
+                 f"|beta|_F = {np.linalg.norm(b):.4f} (e*Ang)^3/eV^2", level=2)
+        _log(verbosity, f"  External beta loaded for {len(betas)}/{len(mol_ids)} molecules", level=1)
+    elif beta_source in {"sos", "sos_if_available"}:
+        targets = RS.sos_targets(cfg, mol_ids)
+        betas = {}
+        for mid, (cdir, sdir) in targets.items():
+            b, cmp_ = _try_load_sos_beta(
+                cfg, verbosity, float(p["omega_eV"]), float(p["gamma_eV"]),
+                float(p["f_thresh"]), inner_progress,
+                None if p["sos_max_states"] is None else int(p["sos_max_states"]),
+                sos_expression=str(p.get("sos_expression", "full")),
+                casida_dir=cdir, static_dir=sdir,
+                tdm_source=str(p.get("sos_tdm_source", "amplitudes")),
+            )
+            if b is None:
+                continue
+            betas[mid] = b
+            beta_metas[mid] = {"source": "sos", "casida_dir": str(cdir),
+                               "sos_expression": str(p.get("sos_expression", "full")),
+                               "tdm_source": str(p.get("sos_tdm_source", "amplitudes"))}
+            if beta_sos_result is None:
+                beta_sos_result, sos_vs_tl_result = b, cmp_
+            _log(verbosity, f"  Full SOS beta[{mid}]: |beta|_F = {np.linalg.norm(b):.4f} (e*Ang)^3/eV^2")
+        if beta_source == "sos" and set(betas) != set(mol_ids):
+            raise ValueError(f"beta_source=sos but SOS beta missing for "
+                             f"{sorted(set(mol_ids) - set(betas))}")
+        if betas:
+            df = RS.inject_betas(df, betas, "sos")
+        else:
+            _log(verbosity, "  No SOS beta available - two-level model from descriptors", level=1)
+    elif beta_source != "two_level":
+        raise ValueError(f"chi2.beta_source must be auto|external|sos|two_level; got {p['beta_source']!r}")
+    _step("sos")
 
     # ── 4. Compute χ²_eff ───────────────────────────────────────────────
     _log(verbosity, "Computing chi2_eff tensors ...", level=1)
-
-    # If we have a SOS β, inject it into each descriptor row
-    # (overrides the two-level beta computed inside compute_all)
-    if beta_sos_result is not None:
-        df = _inject_sos_beta(df, beta_sos_result, cfg)
 
     df_eff = compute_all(
         df, substrate,
@@ -408,15 +468,92 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     _log(verbosity, f"  {len(df_eff)} (molecule x orientation) combinations computed", level=1)
     _step("tensors")
 
-    # ── 5. Summary CSV ──────────────────────────────────────────────────
+    # ── 5. Summary CSV, tensors and effective settings ─────────────────
+    settings = {
+        "shine_version": _shine_version(),
+        "chi2_params": {k: p[k] for k in sorted(p)},
+        "units_mode": units_mode,
+        "substrate": {"type": sub_type, "point_group": str(getattr(substrate, "point_group", "")),
+                      "chi2_units": sub_units,
+                      "config": chi2_cfg.get("substrate", {})},
+        "coverage": cov_info,
+        "mol_scale": RS.mol_scale_for(units_mode),
+        "eps_para": eps_para, "eps_perp": eps_perp,
+        "normalise_polar": normalise_polar,
+        "beta_source": beta_source,
+        "beta_meta": beta_metas,
+        "chi2_int": int_cfg,
+        "synthetic_tilt": synthetic_cfg_for_plots,
+    }
+    betas_for_id = {}
+    for mid, b in zip(df_eff["mol_id"].astype(str), df_eff.get("beta_mol_sos", [None] * len(df_eff))):
+        if b is not None and not (isinstance(b, float) and math.isnan(b)) and mid not in betas_for_id:
+            betas_for_id[mid] = np.asarray(b)
+    run_id = RS.make_run_id({k: v for k, v in settings.items() if k != "shine_version"}, betas_for_id)
+    settings["run_id"] = run_id
+    df_eff["run_id"] = run_id
+    df_eff["units_mode"] = units_mode
+    df_eff["chi2_units"] = "m2/V" if units_mode == "si_sheet" else "model"
+
     summary_path = outdir / "chi2_summary.csv"
     cols_to_save = [c for c in df_eff.columns if c not in {"chi2_eff", "beta_mol_sos"}]
     df_eff[cols_to_save].to_csv(summary_path, index=False)
-    _log(verbosity, f"  Summary CSV -> {summary_path}", level=1)
+    tpath, spath = RS.save_run(outdir, df_eff, settings)
+    _log(verbosity, f"  Summary CSV -> {summary_path}  (run_id {run_id})", level=1)
+    _log(verbosity, f"  Tensors -> {tpath}; settings -> {spath}", level=2)
     _step("summary")
 
     # ── 6. Plots ────────────────────────────────────────────────────────
     _log(verbosity, "Generating SHG plots ...", level=1)
+    saved = plot_all(df_eff, substrate, **_plot_kwargs(p, eps_para, eps_perp, normalise_polar, outdir))
+    # Detailed list of every saved artifact only at highest verbosity.
+    if verbosity >= 3:
+        for name, path in saved.items():
+            _log(verbosity, f"    {name} -> {path}", level=3)
+    else:
+        _log(verbosity, f"  Plots saved: {len(saved)} files", level=1)
+    _step("plots")
+
+    # ── 7. Seed database ────────────────────────────────────────────────
+    db_path = None
+    if p["save_database"]:
+        db_path = _write_database(
+            df_eff, beta_sos_result, sos_vs_tl_result,
+            substrate, float(p["omega_eV"]),
+            Path(p["db_path"]), run_id=run_id, units_mode=units_mode,
+        )
+        _log(verbosity, f"  Database -> {db_path}  ({len(df_eff)} records)", level=1)
+        _step("database")
+
+    if gp is not None:
+        try:
+            gp.close()
+        except Exception:
+            pass
+
+    return dict(
+        descriptors   = df,
+        df_eff        = df_eff,
+        beta_sos      = beta_sos_result,
+        sos_vs_tl     = sos_vs_tl_result,
+        saved_plots   = saved,
+        summary_csv   = summary_path,
+        database_path = db_path,
+        run_id        = run_id,
+        settings      = settings,
+    )
+
+
+def _shine_version() -> str:
+    try:
+        from .. import __version__
+        return str(__version__)
+    except Exception:
+        return "unknown"
+
+
+def _plot_kwargs(p: dict, eps_para: float, eps_perp: float, normalise_polar: bool, outdir) -> dict:
+    """Keyword arguments for plot_all(); shared by run() and replot() (C6)."""
     try:
         theta_scan_phis = tuple(float(x) for x in (p.get("theta_scan_phis_deg") or [0.0, 45.0, 90.0]))
     except Exception:
@@ -427,14 +564,12 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
             theta_scan_range = (0.0, 90.0)
     except Exception:
         theta_scan_range = (0.0, 90.0)
-
-    saved = plot_all(
-        df_eff, substrate,
-        outdir    = outdir,
+    return dict(
+        outdir    = Path(outdir),
         channels  = p["channels"],
         twist_channel = p["twist_channel"],
         n_phi     = int(p["n_phi"]),
-        normalise_polar = normalise_polar,
+        normalise_polar = bool(normalise_polar),
         log_violin      = bool(p["log_violin"]),
         orientation_average_plot = bool(p["orientation_average_plot"]),
         orientation_average_method = str(p["orientation_average_method"]),
@@ -447,8 +582,8 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         omega_eV    = float(p["omega_eV"]),
         gamma_eV    = float(p["gamma_eV"]),
         gamma_CT_eV = float(p["gamma_CT_eV"]),
-        eps_para    = eps_para,
-        eps_perp    = eps_perp,
+        eps_para    = float(eps_para),
+        eps_perp    = float(eps_perp),
         twist_polar_plot = bool(p["twist_polar_plot"]),
         theta_scan_plot = bool(p["theta_scan_plot"]),
         plot_scan_per_system = bool(p.get("plot_scan_per_system", p.get("theta_scan_per_system", True))),
@@ -475,40 +610,43 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         plot_progress = bool(p["progress"]),
         dpi       = int(p["dpi"]),
     )
-    # Detailed list of every saved artifact only at highest verbosity.
-    if verbosity >= 3:
-        for name, path in saved.items():
-            _log(verbosity, f"    {name} -> {path}", level=3)
-    else:
-        _log(verbosity, f"  Plots saved: {len(saved)} files", level=1)
-    _step("plots")
 
-    # ── 7. Seed database ────────────────────────────────────────────────
-    db_path = None
-    if p["save_database"]:
-        db_path = _write_database(
-            df_eff, beta_sos_result, sos_vs_tl_result,
-            substrate, float(p["omega_eV"]),
-            Path(p["db_path"])
-        )
-        _log(verbosity, f"  Database -> {db_path}  ({len(df_eff)} records)", level=1)
-        _step("database")
 
-    if gp is not None:
-        try:
-            gp.close()
-        except Exception:
-            pass
+def replot(cfg: dict, verbose: Optional[object] = None, plot_fn=None) -> dict:
+    """Re-plot from the tensors and effective settings saved by :func:`run` (C6).
 
-    return dict(
-        descriptors   = df,
-        df_eff        = df_eff,
-        beta_sos      = beta_sos_result,
-        sos_vs_tl     = sos_vs_tl_result,
-        saved_plots   = saved,
-        summary_csv   = summary_path,
-        database_path = db_path,
-    )
+    Nothing is recomputed from the CSV: chi2_eff and the per-row molecular beta
+    come from ``chi2_tensors.npz`` and every plot option from
+    ``chi2_run_settings.json``, so the figures equal those of the run.
+    Plot-only options in the current YAML (style, dpi, channels, ...) may
+    override the saved ones; physics options may not.
+    """
+    from .substrate import from_config as sub_from_cfg
+    from . import run_support as RS
+    if plot_fn is None:
+        from .shg_pattern import plot_all as plot_fn
+    chi2_cfg = cfg.get("chi2", {})
+    outdir = Path(chi2_cfg.get("outdir", _DEFAULTS["outdir"]))
+    df_eff, settings = RS.load_run(outdir)
+    p = dict(_DEFAULTS)
+    p.update(settings.get("chi2_params", {}))
+    physics = {"omega_eV", "gamma_eV", "gamma_CT_eV", "include_efish", "units", "beta_source",
+               "beta_phase", "sos_expression", "sos_tdm_source", "f_thresh", "sos_max_states",
+               "use_sos", "eps_para", "eps_perp"}
+    for k, v in chi2_cfg.items():
+        if k in _DEFAULTS and k not in physics:
+            p[k] = v
+        elif k in physics and k in settings.get("chi2_params", {}) and v != settings["chi2_params"][k]:
+            raise ValueError(f"chi2.{k} differs from the saved run ({v!r} vs "
+                             f"{settings['chi2_params'][k]!r}); rerun 'shine chi2 run'.")
+    substrate = sub_from_cfg(cfg)
+    if str(getattr(substrate, "chi2_units", "")) != settings["substrate"]["chi2_units"]:
+        raise ValueError("Substrate units differ from the saved run; rerun 'shine chi2 run'.")
+    saved = plot_fn(df_eff, substrate, **_plot_kwargs(
+        p, settings["eps_para"], settings["eps_perp"], settings["normalise_polar"], outdir))
+    _log(_coerce_verbosity(verbose if verbose is not None else p.get("verbosity_output", 1)),
+         f"  Plots saved: {len(saved)} files (run_id {settings.get('run_id')})", level=1)
+    return dict(df_eff=df_eff, settings=settings, saved_plots=saved)
 
 
 def _parse_tilt_angles_deg(spec, default_points: int = 19) -> list[float]:
@@ -724,6 +862,9 @@ def _try_load_sos_beta(
     progress:  bool = False,
     max_states: Optional[int] = None,
     sos_expression: str = "full",
+    casida_dir: Optional[Path] = None,
+    static_dir: Optional[Path] = None,
+    tdm_source: str = "amplitudes",
 ) -> tuple:
     """Attempt to load full SOS β from Casida data.
 
@@ -744,9 +885,12 @@ def _try_load_sos_beta(
 
     # Locate directories
     oct_cfg   = cfg.get("octopus", {})
-    casida_dir = Path(oct_cfg.get("casida_dir", "casida"))
-    static_dir = Path(oct_cfg.get("static_dir", "static"))
+    casida_dir = Path(casida_dir if casida_dir is not None else oct_cfg.get("casida_dir", "casida"))
+    static_dir = Path(static_dir if static_dir is not None else oct_cfg.get("static_dir", "static"))
     info_file  = static_dir / "info"
+    tdm_source = str(tdm_source).strip().lower()
+    if tdm_source not in {"amplitudes", "printed"}:
+        raise ValueError(f"chi2.sos_tdm_source must be amplitudes or printed; got {tdm_source!r}")
 
     if not casida_dir.exists() or not info_file.exists():
         _log(verbose, "  SOS: Casida data not found - falling back to two-level model")
@@ -832,7 +976,23 @@ def _try_load_sos_beta(
         # Re-index states to 0..N-1 for compare_sos_vs_twolevel() indexing.
         states = [(i, float(cas[sid]["E"]), float(cas[sid]["f"]))
                   for i, sid in enumerate(state_ids)]
-        mu_ge = np.array([cas[sid]["mu"] for sid in state_ids], dtype=float)
+        mu_printed = np.array([cas[sid]["mu"] for sid in state_ids], dtype=float)
+        if tdm_source == "amplitudes":
+            # v3.6: Octopus prints transition dipoles with arbitrary signs relative
+            # to the Casida eigenvectors.  Rebuild mu_g->n from the same amplitudes
+            # used for mu_bar so that every SOS product has a consistent sign.
+            mu_ge = np.einsum("nia,xia->nx", C_sel, d_ov)
+            ref = np.linalg.norm(mu_printed, axis=1)
+            rec = np.linalg.norm(mu_ge, axis=1)
+            ok = ref > 1e-6
+            if np.any(ok):
+                dev = float(np.max(np.abs(rec[ok] - ref[ok]) / ref[ok]))
+                _log(verbose, f"  SOS: |mu_ge| from amplitudes vs printed: max rel. dev. {dev:.2e}")
+                if dev > 0.05:
+                    _log(verbose, "  SOS: WARNING amplitude-rebuilt |mu_ge| deviates >5% from the "
+                         "printed values (check unocc convergence / KS state window)", level=1)
+        else:
+            mu_ge = mu_printed
         omega_arr = np.array([cas[sid]["E"] for sid in state_ids], dtype=float)
 
         # mu_bar: excited→excited transition dipoles
@@ -1064,8 +1224,15 @@ def _write_database(
     substrate,
     omega_eV:   float,
     db_path:    Path,
+    run_id:     str = "",
+    units_mode: str = "model_legacy",
 ) -> Path:
-    """Write chi2 results to the seed database (ndjson)."""
+    """Write chi2 results to the seed database (ndjson).
+
+    v3.6 (C7/C8): records are keyed by (mol_id, theta, phi, psi, twist,
+    substrate, omega, run_id); re-running the same settings replaces the
+    records instead of appending duplicates.  Each row stores its own beta.
+    """
     try:
         from ..database.seed_db import SeedDatabase
     except ImportError:
@@ -1074,23 +1241,36 @@ def _write_database(
     db = SeedDatabase(db_path)
     sub_name = getattr(substrate, "point_group", "unknown")
 
+    def _f(row, key):
+        try:
+            v = float(row.get(key, float("nan")))
+        except (TypeError, ValueError):
+            return None
+        return round(v, 6) if math.isfinite(v) else None
+
     for _, row in df_eff.iterrows():
-        mol   = str(row.get("molecule", row.get("name", "unknown")))
-        theta = float(row.get("theta", 0.0))
-        phi   = float(row.get("phi",   0.0))
+        mol   = str(row.get("mol_id", row.get("molecule", row.get("name", "unknown"))))
+        config = {"theta": _f(row, "theta"), "phi": _f(row, "phi"),
+                  "psi": _f(row, "psi"), "twist_deg": _f(row, "twist_deg")}
         desc  = {k: v for k, v in row.items()
                  if k not in {"chi2_eff", "beta_mol_sos"} and _is_scalar(v)}
         channels = {ch: float(row[f"I_{ch}"]) for ch in ["pp","ps","sp","ss"]
                     if f"I_{ch}" in row}
-        db.add(
+        b = row.get("beta_mol_sos", None)
+        if b is None or (isinstance(b, float) and math.isnan(b)):
+            b = None
+        db.upsert(
             molecule      = mol,
-            config        = {"theta": theta, "phi": phi},
+            config        = config,
             descriptors   = desc,
-            beta_mol      = beta_sos.real if beta_sos is not None else None,
+            beta_mol      = b,
             chi2_channels = channels,
             eta_channels  = {},
             substrate     = sub_name,
             omega_eV      = omega_eV,
+            run_id        = run_id,
+            extra         = {"units_mode": units_mode,
+                             "beta_source": str(row.get("beta_source", ""))},
         )
     db.save()
     return db_path
