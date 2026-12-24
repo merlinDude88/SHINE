@@ -194,3 +194,110 @@ def test_pipeline_charge_transfer_and_ensemble(tmp_path):
     assert single["I_max"].iloc[0] == pytest.approx(
         max(T.compute_channels(T.rotate_chi2(flat["chi2_eff"], S._Rz(math.radians(p))), ("ss",))["ss"]
             for p in np.linspace(0, 360, 360, endpoint=False)), rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# substrate dressing (levels 1-3)
+# ---------------------------------------------------------------------------
+
+from shine.chi2 import dressing as DR
+
+
+def test_image_green_limits():
+    gp, gz = DR.image_green(3.5, 16.5, 10.1)
+    r = DR.reflection_inf(16.5, 10.1)
+    assert gz == pytest.approx(r / (4 * 3.5 ** 3)) and gp == pytest.approx(gz / 2)
+    _, gz_thick = DR.image_green(3.5, 16.5, 10.1, thickness_ang=500.0)
+    _, gz_thin = DR.image_green(3.5, 16.5, 10.1, thickness_ang=6.0)
+    assert gz_thick == pytest.approx(gz, rel=1e-6)
+    assert 0 < gz_thin.real < gz.real                      # a monolayer screens less
+    # perfect-conductor limit, perpendicular dipole: U = -p^2/(4 pi eps0 * 8 d^3)
+    gpar, gperp = DR.image_green(2.0, 1e12, 1e12)
+    assert DR.image_energy([0, 0, 1.0], gpar, gperp).real == pytest.approx(-14.39965 / (8 * 8.0), rel=1e-5)
+
+
+def test_transition_self_energy_sign_and_orientation():
+    eps = DR.EpsilonModel({"model": "lorentz", "eps_inf_par": 5.0, "eps_perp": 6.0,
+                           "oscillators": [{"E0": 1.9, "f": 2.0, "gamma": 0.05}]}, 15.0, 6.0)
+    par, _ = eps(1.95)
+    assert par.imag > 0
+    g = DR.image_green(3.9, *eps(1.95), thickness_ang=6.0)
+    s_flat = DR.transition_self_energy([1.0, 0, 0], *g)
+    s_up = DR.transition_self_energy([0, 0, 1.0], *g)
+    assert s_flat.imag < 0 and s_up == pytest.approx(2 * s_flat)
+
+
+def _params(level=2, mu_ge=(5.0, 0, 0), dmu=(0, 0, 0), mu_g=(0, 0, 0), **hyb):
+    eps = DR.EpsilonModel({"model": "lorentz", "eps_inf_par": 5.0, "eps_perp": 6.0,
+                           "oscillators": [{"E0": 1.9, "f": 2.0, "gamma": 0.05}]}, 15.0, 6.0)
+    spec = {"E_eV": 2.6, "mu_ge": list(mu_ge), "delta_mu": list(dmu), "mu_g": list(mu_g), **hyb}
+    return DR.molecule_params(spec, level, eps, 3.9, 0.0, 6.0)
+
+
+def test_dressing_factor_levels():
+    I = np.eye(3)
+    assert DR.dressing_factor({"dress_level": 0}, I, 1.17, 0.05) == 1.0
+    # level 1 with no dipole change: no static shift
+    p1 = _params(level=1, mu_g=(0, 6.0, 0))
+    assert DR.complex_shift(p1, I)[0] == 0
+    p1 = _params(level=1, dmu=(0, 2.0, 0), mu_g=(0, 6.0, 0))
+    dE1, _ = DR.complex_shift(p1, I)
+    assert dE1.real < 0 and dE1.imag == 0                  # static eps: pure shift
+    # level 2 adds a complex part; at w = 0 the factor is E0^2 / E'^2
+    p2 = _params(level=2, dmu=(0, 2.0, 0), mu_g=(0, 6.0, 0))
+    dE2, parts = DR.complex_shift(p2, I)
+    assert dE2.imag < 0 and set(parts) == {"static", "dynamic"}
+    f0 = DR.dressing_factor(p2, I, 0.0, 0.0)
+    assert f0 == pytest.approx(2.6 ** 2 / (2.6 + dE2) ** 2)
+    # tilting the in-plane transition dipole out of plane doubles the dynamic term
+    Ry = T._euler_rotation(0.0, 0.0, 0.0)
+    p_flat = _params(level=2)
+    R_up = np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0.0]])           # x_mol -> z_lab
+    assert DR.complex_shift(p_flat, R_up)[0] == pytest.approx(2 * DR.complex_shift(p_flat, I)[0])
+    # level 3 adds Lambda - i Gamma/2
+    p3 = _params(level=3, Lambda_eV=-0.05, Gamma_eV=0.08)
+    assert DR.complex_shift(p3, I)[0] == pytest.approx(DR.complex_shift(p_flat, I)[0] + (-0.05 - 0.04j))
+
+
+def test_applicability_flag():
+    assert DR.applicability(-0.02 - 0.01j, 2.6)[0] == "valid"
+    assert DR.applicability(-0.2 - 0.01j, 2.6)[0] == "caution"
+    assert DR.applicability(-0.02 - 0.3j, 2.6)[0] == "outside"
+    assert DR.applicability(0j, 2.6, delta_q=0.08)[0] == "caution"
+    assert DR.normalise_level("cps") == 2 and DR.normalise_level(3) == 3
+    with pytest.raises(ValueError):
+        DR.normalise_level("gw")
+
+
+def test_pipeline_dressing_and_replot(tmp_path):
+    from shine.chi2 import chi2_model as cm
+    from test_v36_units_import import _e2e_cfg
+    cfg = _e2e_cfg(tmp_path)
+    c2 = cfg["chi2"]
+    c2["omega_eV"] = 1.17
+    c2["dielectric"] = {"eps_para": 16.52, "eps_perp": 10.08}
+    c2["dressing"] = {"level": 2, "height_ang": 3.9, "thickness_ang": 6.0,
+                      "epsilon": {"model": "lorentz", "eps_inf_par": 5.0, "eps_perp": 10.08,
+                                  "oscillators": [{"E0": 1.9, "f": 2.0, "gamma": 0.05}]},
+                      "molecules": {"*": {"E_eV": 2.6, "mu_ge": [6.0, 0, 0], "delta_mu": [0, 1.5, 0]}}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = cm.run(cfg, verbose=1)
+    df = r["df_eff"]
+    assert set(df["applicability"]) <= {"valid", "caution", "outside"}
+    sub = S.from_config(cfg)
+    row = df[df["theta"] == 90.0].iloc[0]
+    R = T._euler_rotation(90.0, 0.0, 0.0)
+    f = DR.dressing_factor({k: row[k] for k in DR.ROW_KEYS}, R, 1.17, 0.05)
+    beta = row["beta_mol_sos"]
+    expected = sub.chi2 + U.model_to_sheet_scale(0.01) * f * T.rotate_chi2(beta, R)
+    assert np.allclose(row["chi2_eff"], expected, rtol=1e-10, atol=1e-35)
+    assert abs(f - 1.0) > 1e-4
+    captured = {}
+
+    def fake_plot(d, s, **kw):
+        captured["df"] = d
+        return {}
+
+    cm.replot(cfg, plot_fn=fake_plot)
+    assert int(captured["df"]["dress_level"].iloc[0]) == 2

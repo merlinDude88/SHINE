@@ -533,18 +533,27 @@ def chi2_mol_tensor(
     scale = N_s * float(_safe(row, 'mol_scale', 1.0))
     real_only = bool(_safe(row, 'beta_real_only', False))
 
+    dress = int(_safe(row, 'dress_level', 0) or 0)
+
+    def _f(R):
+        # v4.0: substrate dressing of the dominant transition (orientation dependent)
+        if dress <= 0:
+            return 1.0
+        from .dressing import dressing_factor
+        return dressing_factor(row, R, omega_eV, gamma_eV)
+
     beta_sos = _coerce_beta_mol_sos(_safe(row, 'beta_mol_sos', None))
     if beta_sos is not None:
         if real_only:
             beta_sos = np.real(beta_sos)
         if psi_average:
-            chi_sum = np.zeros((3, 3, 3), dtype=beta_sos.dtype)
+            chi_sum = np.zeros((3, 3, 3), dtype=complex if dress > 0 else beta_sos.dtype)
             for psi in np.linspace(0.0, 360.0, n_psi, endpoint=False):
                 R = _euler_rotation(theta, phi, psi)
-                chi_sum = chi_sum + rotate_chi2(beta_sos, R)
+                chi_sum = chi_sum + _f(R) * rotate_chi2(beta_sos, R)
             return scale * chi_sum / max(1, int(n_psi))
         R = _euler_rotation(theta, phi, psi_deg)
-        return scale * rotate_chi2(beta_sos, R)
+        return scale * _f(R) * rotate_chi2(beta_sos, R)
 
     E_eg    = _safe(row, 'E_eg',       float('nan'))
     mu_ge   = _safe(row, 'mu_ge',      float('nan'))
@@ -565,15 +574,15 @@ def chi2_mol_tensor(
     beta_use = np.real(beta_mol) if real_only else np.asarray(beta_mol)
     if psi_average:
         # Numerical average over ψ ∈ [0°, 360°)
-        chi_sum = np.zeros((3, 3, 3), dtype=beta_use.dtype)
+        chi_sum = np.zeros((3, 3, 3), dtype=complex if dress > 0 else beta_use.dtype)
         psi_vals = np.linspace(0.0, 360.0, n_psi, endpoint=False)
         for psi in psi_vals:
             R = _euler_rotation(theta, phi, psi)
-            chi_sum = chi_sum + rotate_chi2(beta_use, R)
+            chi_sum = chi_sum + _f(R) * rotate_chi2(beta_use, R)
         chi_mol = scale * chi_sum / n_psi
     else:
         R = _euler_rotation(theta, phi, psi_deg)
-        chi_mol = scale * rotate_chi2(beta_use, R)
+        chi_mol = scale * _f(R) * rotate_chi2(beta_use, R)
 
     return chi_mol
 

@@ -29,9 +29,26 @@ Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
   `chi2_ensemble_summary.csv` (I_max, I_min, mean, contrast, phi at max per
   channel) and `chi2_ensemble_patterns.npz`. Verified: random azimuth removes
   the in-plane molecule/substrate cross term on D3h; epitaxial domains keep it.
+- **New: substrate dressing of the molecular excitation** (`shine/chi2/dressing.py`,
+  `chi2.dressing.level` 0-3), progressive models for stronger molecule/substrate
+  interaction. The dominant transition E0 is shifted to E0 + Delta E (complex),
+  and beta is rescaled by the two-level dispersion ratio D(E',w)/D(E0,w); the
+  shift depends on the molecular orientation and is applied in run, plots and
+  ensembles alike.
+  1 `static_image`: static image (reaction-field) energy of the permanent
+    dipoles, U(mu_g + dmu) - U(mu_g).
+  2 `dynamic_image`: plus the quasi-static Chance-Prock-Silbey self-energy of
+    the transition dipole, -mu_ge.G(E0).mu_ge (shift and energy-transfer width),
+    with eps(omega) static, tabulated or Lorentz-oscillator.
+  3 `hybridization`: plus a wide-band Newns-Anderson term Lambda - i Gamma/2
+    per molecule (from the explicit interface calculation).
+  Image Green function for a uniaxial half-space or slab (LayerPCM-like eps_par,
+  eps_perp, thickness). Per-row diagnostics `dress_shift_eV`, `dress_width_eV`,
+  `dress_factor_abs` and an applicability flag (valid / caution / outside from
+  the relative shift, the width and Delta_q). Replot rebuilds the dressing.
 - Docs: corrected the mirror-plane convention of the D3h/C3v presets (mirrors
   normal to x, chi_yyy nonzero).
-- Tests: `tests/test_v40_efish_ensemble.py` (11 tests).
+- Tests: `tests/test_v40_efish_ensemble.py` (16 tests).
 
 ## v3.6 (branch `release/v3.6`)
 

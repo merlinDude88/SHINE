@@ -400,6 +400,12 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
             df.groupby("mol_id")["efish_E_z"].first().items()), level=1)
     else:
         _log(verbosity, f"  EFISH: {efish_model}", level=1)
+    # Substrate dressing of the molecular transition (v4.0, levels 0-3)
+    dress_cfg = dict(chi2_cfg.get("dressing") or {})
+    dress_cfg["_omega_eV"], dress_cfg["_gamma_eV"] = float(p["omega_eV"]), float(p["gamma_eV"])
+    from .dressing import build_columns as _dress_cols
+    df, dress_info = _dress_cols(df, dress_cfg, eps_para, eps_perp,
+                                 log=lambda m: _log(verbosity, m, level=1))
     _step("substrate")
 
     # ── 3. Molecular beta: external | SOS | two-level ──────────────────
@@ -508,6 +514,7 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
         "beta_source": beta_source,
         "beta_meta": beta_metas,
         "efish": {"model": efish_model, **(efish_cfg or {})},
+        "dressing": {"config": chi2_cfg.get("dressing"), "info": dress_info},
         "ensemble": chi2_cfg.get("ensemble"),
         "chi2_int": int_cfg,
         "synthetic_tilt": synthetic_cfg_for_plots,
@@ -523,7 +530,9 @@ def run(cfg: dict, verbose: Optional[object] = None) -> dict:
     df_eff["chi2_units"] = "m2/V" if units_mode == "si_sheet" else "model"
 
     summary_path = outdir / "chi2_summary.csv"
-    cols_to_save = [c for c in df_eff.columns if c not in {"chi2_eff", "beta_mol_sos"}]
+    _skip = {"chi2_eff", "beta_mol_sos", "dress_mu_ge", "dress_dmu", "dress_mu_g",
+             "dress_g_stat", "dress_g_dyn", "dress_hyb"}
+    cols_to_save = [c for c in df_eff.columns if c not in _skip]
     df_eff[cols_to_save].to_csv(summary_path, index=False)
     tpath, spath = RS.save_run(outdir, df_eff, settings)
     _log(verbosity, f"  Summary CSV -> {summary_path}  (run_id {run_id})", level=1)
@@ -719,7 +728,7 @@ def replot(cfg: dict, verbose: Optional[object] = None, plot_fn=None) -> dict:
     df_eff, settings = RS.load_run(outdir)
     p = dict(_DEFAULTS)
     p.update(settings.get("chi2_params", {}))
-    physics = {"omega_eV", "gamma_eV", "gamma_CT_eV", "include_efish", "units", "beta_source",
+    physics = {"omega_eV", "gamma_eV", "gamma_CT_eV", "include_efish", "units", "beta_source", "dressing",
                "beta_phase", "sos_expression", "sos_tdm_source", "f_thresh", "sos_max_states",
                "use_sos", "eps_para", "eps_perp"}
     for k, v in chi2_cfg.items():
@@ -728,6 +737,12 @@ def replot(cfg: dict, verbose: Optional[object] = None, plot_fn=None) -> dict:
         elif k in physics and k in settings.get("chi2_params", {}) and v != settings["chi2_params"][k]:
             raise ValueError(f"chi2.{k} differs from the saved run ({v!r} vs "
                              f"{settings['chi2_params'][k]!r}); rerun 'shine chi2 run'.")
+    dsave = (settings.get("dressing") or {}).get("config")
+    if dsave:
+        from .dressing import build_columns as _dress_cols
+        dc = dict(dsave)
+        dc["_omega_eV"], dc["_gamma_eV"] = float(p["omega_eV"]), float(p["gamma_eV"])
+        df_eff, _ = _dress_cols(df_eff, dc, settings["eps_para"], settings["eps_perp"], log=lambda m: None)
     substrate = sub_from_cfg(cfg)
     if str(getattr(substrate, "chi2_units", "")) != settings["substrate"]["chi2_units"]:
         raise ValueError("Substrate units differ from the saved run; rerun 'shine chi2 run'.")
