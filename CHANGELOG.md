@@ -2,59 +2,7 @@
 
 Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
 
-## v4.0 (in progress, branch `release/v4.0`)
-
-- **New: EFISH v2** (`shine/chi2/efish.py`, `chi2.efish.model`).
-  `charge_transfer`: a ground-state charge transfer Delta_q per molecule gives a
-  charge sheet sigma = N_s Delta_q e and a static field in the substrate,
-  <E_z> = -f sigma / (eps0 eps_perp) with f = 1/2 (countercharge spread through
-  the layer, default), 1 (at the far side) or 0 (at the near surface).
-  chi2_EFISH = K chi3_ijkz E_z with K = 3 (Boyd convention, configurable).
-  SI units only; needs `substrate.chi3_sheet_scale_m3_per_V2`. Delta_q from
-  YAML (scalar or per molecule) or a descriptor column `delta_q`.
-  The legacy dipole term (F = N_s mu / eps) is kept as `legacy_dipole`, in model
-  units only. A uniform neutral dipole layer has no q = 0 field, so the
-  legacy term has no physical counterpart.
-- **Changed default: EFISH is off** unless `chi2.efish.model` or
-  `include_efish: true` is given. To reproduce published runs add
-  `include_efish: true` (with the v3.6 legacy switches).
-- **Fixed: plots ignored `include_efish: false`.** Polar plots that recompute
-  tensors (theta scans, random-Euler orientation averages) always included
-  the legacy EFISH term. The EFISH model now travels with each row
-  (`efish_model`), so plots and run agree.
-- **New: ensemble averaging** (`shine/chi2/ensemble.py`, `chi2.ensemble`):
-  `single`, `domains` (z-preserving substrate group: C3v for D3h/D3d/C3v,
-  C6v for D6h/C6v), `random_azimuth`, plus Gaussian tilt/roll disorder
-  (Gauss-Hermite), coherent or incoherent. Writes
-  `chi2_ensemble_summary.csv` (I_max, I_min, mean, contrast, phi at max per
-  channel) and `chi2_ensemble_patterns.npz`. Verified: random azimuth removes
-  the in-plane molecule/substrate cross term on D3h; epitaxial domains keep it.
-- **New: substrate dressing of the molecular excitation** (`shine/chi2/dressing.py`,
-  `chi2.dressing.level` 0-3), progressive models for stronger molecule/substrate
-  interaction. The dominant transition E0 is shifted to E0 + Delta E (complex),
-  and beta is rescaled by the two-level dispersion ratio D(E',w)/D(E0,w); the
-  shift depends on the molecular orientation and is applied in run, plots and
-  ensembles alike.
-  1 `static_image`: static image (reaction-field) energy of the permanent
-    dipoles, U(mu_g + dmu) - U(mu_g).
-  2 `dynamic_image`: plus the quasi-static Chance-Prock-Silbey self-energy of
-    the transition dipole, -mu_ge.G(E0).mu_ge (shift and energy-transfer width),
-    with eps(omega) static, tabulated or Lorentz-oscillator.
-  3 `hybridization`: plus a wide-band Newns-Anderson term Lambda - i Gamma/2
-    per molecule (from the explicit interface calculation).
-  Image Green function for a uniaxial half-space or slab (LayerPCM-like eps_par,
-  eps_perp, thickness). Per-row diagnostics `dress_shift_eV`, `dress_width_eV`,
-  `dress_factor_abs` and an applicability flag (valid / caution / outside from
-  the relative shift, the width and Delta_q). Replot rebuilds the dressing.
-- **Fixed: Octopus Sternheimer import index order.** Octopus prints beta(w, w, -2w)
-  with the 2w output on the last index; the importer now returns beta[out, in, in].
-  Verified against RT-TDDFT field scans (all channels within 0.1-3 % at weak field).
-  Only dynamic tensors were affected (the static tensor is Kleinman symmetric).
-- Docs: corrected the mirror-plane convention of the D3h/C3v presets (mirrors
-  normal to x, chi_yyy nonzero).
-- Tests: `tests/test_v40_efish_ensemble.py` (16 tests).
-
-## v3.6 (branch `release/v3.6`)
+## v3.6 (in progress, branch `release/v3.6`)
 
 - **Fixed: incomplete sum-over-states expression for beta.** All SOS paths
   (`chi2_model._try_load_sos_beta`, `tensor.beta_sos_casida`,
@@ -127,6 +75,9 @@ Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
 - **New: Wannier90 sheet conversion.** `substrate.cell_height_ang` (L_z)
   converts postw90 SHG tables (pm/V for the slab cell) to sheet units,
   chi2_sheet = chi2 x L_z.
+- **Fixed: Octopus Sternheimer import index order.** Octopus prints beta(w, w, -2w)
+  with the 2w output on the last index; the importer now returns beta[out, in, in]
+  (verified against RT-TDDFT field scans). Only dynamic tensors were affected.
 - Fixed: plotting with matplotlib >= 3.9 (`matplotlib.cm.get_cmap` removed).
 - Tests: `tests/test_v36_units_import.py` (19 tests) including a frozen
   benchmark: with `units: model_legacy`, `beta_phase: real_legacy`,
