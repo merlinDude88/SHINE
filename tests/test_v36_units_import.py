@@ -91,6 +91,15 @@ def test_octopus_sternheimer_reader(tmp_path):
     beta, meta = BI.read_octopus_sternheimer_beta(tmp_path / "run")
     assert meta["components"] == 27 and meta["units_in"] == "ang5"
     assert beta[1, 1, 1] == pytest.approx(1.0 / U.BETA_MODEL_ANG5)
+    # dynamic tensor: Octopus 'beta yyx' (w, w, -2w) is SHINE beta[x, y, y]
+    d2 = tmp_path / "dyn" / "em_resp" / "freq_0.0294"
+    d2.mkdir(parents=True)
+    d2.joinpath("beta").write_text("First hyperpolarizability tensor: beta( 1.0, 1.0, -2.0) [b^5]\n"
+                                   "beta yyx  -0.64320698E+03  0.5E+00\nbeta xyy  -0.373E+02  0.0\n")
+    b2, m2 = BI.read_octopus_sternheimer_beta(tmp_path / "dyn", frequency=0)
+    assert m2["units_in"] == "au"
+    assert b2[0, 1, 1] == pytest.approx(U.beta_to_model(-643.20698, "au"))
+    assert b2[1, 0, 1] == pytest.approx(U.beta_to_model(-37.3, "au"))
 
 
 def test_path_resolution_and_missing(tmp_path):

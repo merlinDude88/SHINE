@@ -228,9 +228,14 @@ def read_octopus_sternheimer_beta(path, frequency="static", sign=None) -> tuple[
             seen += 1
     if seen == 0:
         raise ValueError(f"{fpath}: no 'beta ijk value' lines found")
+    # Octopus prints beta(w1, w2, w3) with EMHyperpol = 1 | 1 | -2: the 2w output
+    # is the LAST index (the printed tensor is symmetric in its first two indices).
+    # SHINE uses beta[out, in, in]: move the output index to the front.  Checked
+    # against RT-TDDFT field scans (K12): all channels agree after this transpose.
+    beta = np.transpose(beta, (2, 0, 1))
     s = DEFAULT_SIGN["octopus_sternheimer"] if sign is None else float(sign)
     meta = {"source": "octopus_sternheimer", "path": str(fpath), "components": seen,
-            "sign_applied": s, "units_in": unit}
+            "sign_applied": s, "units_in": unit, "index_order": "octopus (w,w,-2w) -> SHINE (out,in,in)"}
     return s * beta_to_model(beta, unit), meta
 
 
