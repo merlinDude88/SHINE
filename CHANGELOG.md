@@ -46,6 +46,10 @@ Version numbers here correspond to the delivered `SHINE-repo_vX` archives.
   eps_perp, thickness). Per-row diagnostics `dress_shift_eV`, `dress_width_eV`,
   `dress_factor_abs` and an applicability flag (valid / caution / outside from
   the relative shift, the width and Delta_q). Replot rebuilds the dressing.
+- **Fixed: Octopus Sternheimer import index order.** Octopus prints beta(w, w, -2w)
+  with the 2w output on the last index; the importer now returns beta[out, in, in].
+  Verified against RT-TDDFT field scans (all channels within 0.1-3 % at weak field).
+  Only dynamic tensors were affected (the static tensor is Kleinman symmetric).
 - Docs: corrected the mirror-plane convention of the D3h/C3v presets (mirrors
   normal to x, chi_yyy nonzero).
 - Tests: `tests/test_v40_efish_ensemble.py` (16 tests).
